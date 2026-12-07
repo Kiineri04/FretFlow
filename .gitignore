@@ -1,0 +1,21 @@
+# Python / Backend
+backend/.venv/
+backend/storage/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Node / Next.js Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+*.tsbuildinfo
+npm-debug.log*
+
+# Secrets / Env / OS / Logs
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
