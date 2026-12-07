@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#171126" />
+      <stop offset="55%" stop-color="#0d0d17" />
+      <stop offset="100%" stop-color="#09090f" />
+    </linearGradient>
+    <linearGradient id="gtr" x1="15%" y1="20%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#ff4fa3" />
+      <stop offset="100%" stop-color="#ff4d5a" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <rect x="0" y="0" width="512" height="14" rx="7" fill="#ff4fa3" />
+  <rect x="170" y="0" width="172" height="14" fill="#ffd43b" />
+  <rect x="342" y="0" width="170" height="14" rx="7" fill="#38bdf8" />
+  <circle cx="256" cy="264" r="158" fill="#ff4fa3" opacity="0.14" />
+  <path
+    d="M114 374 C138 272, 236 250, 282 280 C306 232, 358 216, 388 248 L452 154 L476 178 L388 278 C408 332, 362 410, 280 410 C206 410, 138 424, 114 374 Z"
+    fill="url(#gtr)"
+    stroke="#ff90c6"
+    stroke-width="10"
+    stroke-linejoin="round"
+  />
+  <circle cx="272" cy="336" r="34" fill="#09090f" stroke="#ffd43b" stroke-width="12" />
+  <!-- Bocchi twin-cube hairclip badge -->
+  <rect x="382" y="68" width="46" height="46" rx="10" fill="#ffd43b" />
+  <rect x="382" y="124" width="46" height="46" rx="10" fill="#38bdf8" />
+</svg>

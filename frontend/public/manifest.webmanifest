@@ -1,0 +1,31 @@
+{
+  "name": "FretFlow × STARRY — Guitar Studio",
+  "short_name": "FretFlow",
+  "description": "Main gitar bareng lagu favoritmu dengan chord & tab sinkron 0 ms, lirik Romaji, dan pemisah 6 instrumen AI.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#09090f",
+  "theme_color": "#09090f",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
