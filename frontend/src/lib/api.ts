@@ -76,6 +76,19 @@ export interface LyricsData {
   sections?: SongSection[];
 }
 
+export interface GuitarTabData {
+  found: boolean;
+  tabVersion?: number;
+  source?: string;
+  matchedTitle?: string;
+  url?: string;
+  tuning?: string;
+  capo?: number;
+  difficulty?: string;
+  votes?: number;
+  content: string;
+}
+
 export interface SongMetadata {
   id: string;
   title: string;
@@ -95,6 +108,7 @@ export interface SongMetadata {
   internetMatch?: InternetChordMatch;
   sections?: SongSection[];
   lyrics?: LyricsData;
+  guitarTab?: GuitarTabData | null;
   uniqueChords: string[];
   beats: ChordBeat[];
   source?: string;
@@ -314,6 +328,25 @@ export async function searchSongLyrics(
     body: JSON.stringify({ query }),
   });
   if (!res.ok) throw new Error("Gagal mencari lirik lagu");
+  return res.json();
+}
+
+export async function fetchSongTab(songId: string): Promise<GuitarTabData> {
+  const res = await fetch(`${API_BASE}/api/songs/${songId}/tab`);
+  if (!res.ok) throw new Error("Gagal memuat guitar tab");
+  return res.json();
+}
+
+export async function searchSongTab(
+  songId: string,
+  query: string
+): Promise<GuitarTabData> {
+  const res = await fetch(`${API_BASE}/api/songs/${songId}/tab`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  if (!res.ok) throw new Error("Gagal mencari guitar tab");
   return res.json();
 }
 

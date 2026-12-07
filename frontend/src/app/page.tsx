@@ -21,7 +21,9 @@ import {
   fetchJobStatus,
   fetchSong,
   fetchSongLyrics,
+  fetchSongTab,
   fetchSongs,
+  GuitarTabData,
   HealthResponse,
   importYouTubeSong,
   JobStatus,
@@ -29,6 +31,7 @@ import {
   optimizeSongWithInternet,
   reanalyzeSongRhythm,
   searchSongLyrics,
+  searchSongTab,
   SongMetadata,
   SongSection,
   SongSummary,
@@ -123,6 +126,9 @@ export default function FretFlowStudioPage() {
   const [lyrics, setLyrics] = useState<LyricsData | null>(null);
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
   const [lyricsOffsetSec, setLyricsOffsetSec] = useState(0);
+  const [timelineView, setTimelineView] = useState<"chords" | "tab">("chords");
+  const [guitarTab, setGuitarTab] = useState<GuitarTabData | null>(null);
+  const [isLoadingTab, setIsLoadingTab] = useState(false);
   const activeSongIdRef = useRef<string | null>(null);
   const loadGenRef = useRef(0);
   const selectSeqRef = useRef(0);
@@ -215,6 +221,8 @@ export default function FretFlowStudioPage() {
     setPendingSong(null);
     setActiveSong(meta);
     activeSongIdRef.current = meta.id;
+    setGuitarTab(meta.guitarTab ?? null);
+    setIsLoadingTab(false);
     let savedOff = 0;
     try {
       const rawOff = localStorage.getItem(`fretflow_lyric_offset_${meta.id}`);
@@ -1157,6 +1165,47 @@ export default function FretFlowStudioPage() {
     []
   );
 
+  const handlePreviewChordByName = useCallback((chordName: string) => {
+    const engine = engineRef.current;
+    if (!engine || !chordName || chordName === "N") return;
+    const voicings = getGuitarVoicings(chordName);
+    if (voicings.length > 0) {
+      engine.playGuitarStrum(voicings[0].frets, capoRef.current);
+    }
+  }, []);
+
+  const handleRequestInternetTab = useCallback(async () => {
+    if (!activeSong) return;
+    const songId = activeSong.id;
+    setIsLoadingTab(true);
+    try {
+      const tab = await fetchSongTab(songId);
+      if (activeSongIdRef.current === songId) {
+        setGuitarTab(tab);
+      }
+    } catch {
+      if (activeSongIdRef.current === songId) {
+        setGuitarTab({ found: false, content: "" });
+      }
+    } finally {
+      if (activeSongIdRef.current === songId) {
+        setIsLoadingTab(false);
+      }
+    }
+  }, [activeSong]);
+
+  const handleSearchInternetTab = useCallback(
+    async (query: string) => {
+      if (!activeSong) return;
+      const songId = activeSong.id;
+      const res = await searchSongTab(songId, query);
+      if (activeSongIdRef.current === songId) {
+        setGuitarTab(res);
+      }
+    },
+    [activeSong]
+  );
+
   const handlePreviewStrumPattern = useCallback((steps: StrumStep[]) => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -1719,6 +1768,13 @@ export default function FretFlowStudioPage() {
                   loopStart={loopStart}
                   loopEnd={loopEnd}
                   loopEnabled={loopEnabled}
+                  viewMode={timelineView}
+                  guitarTab={guitarTab}
+                  isLoadingTab={isLoadingTab}
+                  onChangeViewMode={setTimelineView}
+                  onRequestInternetTab={handleRequestInternetTab}
+                  onSearchInternetTab={handleSearchInternetTab}
+                  onPreviewChord={handlePreviewChordByName}
                   onToggleSimplify={handleToggleSimplify}
                   onToggleRhythmFill={handleToggleRhythmFill}
                   onReanalyzeRhythm={handleReanalyzeRhythm}

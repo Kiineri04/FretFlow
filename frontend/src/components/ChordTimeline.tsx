@@ -5,6 +5,7 @@ import {
   Check,
   Edit3,
   ExternalLink,
+  FileMusic,
   Globe,
   Guitar,
   Hand,
@@ -17,8 +18,9 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { ChordBeat, InternetChordMatch, SongSection } from "@/lib/api";
+import { ChordBeat, GuitarTabData, InternetChordMatch, SongSection } from "@/lib/api";
 import { COMMON_CHORD_OPTIONS, transposeChord } from "@/lib/musicTheory";
+import GuitarTabView from "@/components/GuitarTabView";
 
 interface ChordTimelineProps {
   beats: ChordBeat[];
@@ -42,6 +44,13 @@ interface ChordTimelineProps {
   loopStart: number | null;
   loopEnd: number | null;
   loopEnabled: boolean;
+  viewMode: "chords" | "tab";
+  guitarTab?: GuitarTabData | null;
+  isLoadingTab?: boolean;
+  onChangeViewMode: (mode: "chords" | "tab") => void;
+  onRequestInternetTab?: () => void;
+  onSearchInternetTab?: (query: string) => Promise<void>;
+  onPreviewChord?: (chord: string) => void;
   onToggleSimplify: () => void;
   onToggleRhythmFill: () => void;
   onReanalyzeRhythm?: () => void;
@@ -283,6 +292,13 @@ const ChordTimeline = React.memo(function ChordTimeline({
   loopStart,
   loopEnd,
   loopEnabled,
+  viewMode,
+  guitarTab = null,
+  isLoadingTab = false,
+  onChangeViewMode,
+  onRequestInternetTab,
+  onSearchInternetTab,
+  onPreviewChord,
   onToggleSimplify,
   onToggleRhythmFill,
   onReanalyzeRhythm,
@@ -427,33 +443,59 @@ const ChordTimeline = React.memo(function ChordTimeline({
     <div className="starry-card flex h-full flex-col rounded-2xl">
       {/* Header Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#ff4fa3] shadow-[0_0_8px_rgba(255,79,163,0.9)]" />
-          <h2 className="text-sm font-bold tracking-tight text-white">
-            Timeline Chord
-          </h2>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Chord Timeline vs Guitar Tab View Toggle */}
+          <div className="flex items-center gap-0.5 rounded-xl border border-white/15 bg-[#090912] p-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("chords")}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-extrabold transition ${
+                viewMode === "chords"
+                  ? "bg-[#ff4fa3] text-white shadow-[0_0_14px_rgba(255,79,163,0.45)]"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <Guitar className="h-3.5 w-3.5" />
+              Timeline Chord
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode("tab")}
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-extrabold transition ${
+                viewMode === "tab"
+                  ? "bg-[#38bdf8] text-zinc-950 shadow-[0_0_14px_rgba(56,189,248,0.45)]"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <FileMusic className="h-3.5 w-3.5" />
+              Guitar Tab
+            </button>
+          </div>
+
           <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 font-mono text-[11px] text-zinc-400">
             {bars.length} bar · {beats.length} beat
           </span>
 
-          <button
-            onClick={onToggleRhythmFill}
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
-              rhythmFillMode
-                ? "border-[#38bdf8]/60 bg-[#38bdf8]/15 text-[#93ddff] shadow-[0_0_12px_rgba(56,189,248,0.22)]"
-                : "border-white/10 bg-white/5 text-zinc-400 hover:border-white/25 hover:text-zinc-200"
-            }`}
-            title={
-              rhythmFillMode
-                ? "Mode Gantiin Instrumen Aktif: gitarmu tetap mendapat chord & ritme saat bagian piano/synth tanpa gitar"
-                : "Mode Gitar Asli: bagian piano/non-gitar ditandai terpisah"
-            }
-          >
-            <Guitar className="h-3.5 w-3.5" />
-            <span>{rhythmFillMode ? "Gantiin Instrumen" : "Gitar Asli"}</span>
-          </button>
+          {viewMode === "chords" && (
+            <button
+              onClick={onToggleRhythmFill}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                rhythmFillMode
+                  ? "border-[#38bdf8]/60 bg-[#38bdf8]/15 text-[#93ddff] shadow-[0_0_12px_rgba(56,189,248,0.22)]"
+                  : "border-white/10 bg-white/5 text-zinc-400 hover:border-white/25 hover:text-zinc-200"
+              }`}
+              title={
+                rhythmFillMode
+                  ? "Mode Gantiin Instrumen Aktif: gitarmu tetap mendapat chord & ritme saat bagian piano/synth tanpa gitar"
+                  : "Mode Gitar Asli: bagian piano/non-gitar ditandai terpisah"
+              }
+            >
+              <Guitar className="h-3.5 w-3.5" />
+              <span>{rhythmFillMode ? "Gantiin Instrumen" : "Gitar Asli"}</span>
+            </button>
+          )}
 
-          {onOptimizeInternet && (
+          {viewMode === "chords" && onOptimizeInternet && (
             <button
               onClick={onOptimizeInternet}
               disabled={isOptimizingInternet}
@@ -476,53 +518,57 @@ const ChordTimeline = React.memo(function ChordTimeline({
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Beat Grid Tempo Multiplier (Half-time / Normal / Double-time) */}
-          <div
-            className="flex items-center gap-0.5 rounded-lg border border-white/10 bg-[#0b0b13] p-0.5"
-            title="Ubah kerapatan ketukan BPM (½x half-time / 1x asli / 2x double-time)"
-          >
-            <span className="px-1.5 text-[10px] font-bold text-zinc-500">
-              BPM
-            </span>
-            {([0.5, 1, 2] as const).map((m) => (
-              <button
-                key={m}
-                onClick={() => onChangeGridMultiplier(m)}
-                className={`rounded-md px-1.5 py-1 font-mono text-[11px] font-extrabold transition ${
-                  gridMultiplier === m
-                    ? "bg-[#ffd43b] text-zinc-950"
-                    : "text-zinc-400 hover:bg-white/10 hover:text-white"
-                }`}
+          {viewMode === "chords" && (
+            <>
+              <div
+                className="flex items-center gap-0.5 rounded-lg border border-white/10 bg-[#0b0b13] p-0.5"
+                title="Ubah kerapatan ketukan BPM (½x half-time / 1x asli / 2x double-time)"
               >
-                {m === 0.5 ? "½x" : `${m}x`}
+                <span className="px-1.5 text-[10px] font-bold text-zinc-500">
+                  BPM
+                </span>
+                {([0.5, 1, 2] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => onChangeGridMultiplier(m)}
+                    className={`rounded-md px-1.5 py-1 font-mono text-[11px] font-extrabold transition ${
+                      gridMultiplier === m
+                        ? "bg-[#ffd43b] text-zinc-950"
+                        : "text-zinc-400 hover:bg-white/10 hover:text-white"
+                    }`}
+                  >
+                    {m === 0.5 ? "½x" : `${m}x`}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                onClick={() => setShowBeatTools((v) => !v)}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  showBeatTools || customBpm !== null || barShift !== 0
+                    ? "border-[#ffd43b]/60 bg-[#ffd43b]/15 text-[#ffe066]"
+                    : "border-white/10 bg-white/5 text-zinc-300 hover:border-white/25 hover:text-white"
+                }`}
+                title="Tap Tempo, atur BPM manual, atau geser awal bar"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Atur BPM
               </button>
-            ))}
-          </div>
 
-          <button
-            onClick={() => setShowBeatTools((v) => !v)}
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              showBeatTools || customBpm !== null || barShift !== 0
-                ? "border-[#ffd43b]/60 bg-[#ffd43b]/15 text-[#ffe066]"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:border-white/25 hover:text-white"
-            }`}
-            title="Tap Tempo, atur BPM manual, atau geser awal bar"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Atur BPM
-          </button>
-
-          <button
-            onClick={onToggleSimplify}
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              simplifyChords
-                ? "border-[#38bdf8]/60 bg-[#38bdf8]/20 text-[#7dd3fc] shadow-[0_0_12px_rgba(56,189,248,0.2)]"
-                : "border-white/10 bg-white/5 text-zinc-300 hover:border-white/25 hover:text-white"
-            }`}
-            title="Sederhanakan menjadi 1 chord dasar per bar agar lebih mudah dimainkan"
-          >
-            <Wand2 className="h-3.5 w-3.5" />
-            {simplifyChords ? "Simpel (1 Bar) Aktif" : "Simpel (1 Bar)"}
-          </button>
+              <button
+                onClick={onToggleSimplify}
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  simplifyChords
+                    ? "border-[#38bdf8]/60 bg-[#38bdf8]/20 text-[#7dd3fc] shadow-[0_0_12px_rgba(56,189,248,0.2)]"
+                    : "border-white/10 bg-white/5 text-zinc-300 hover:border-white/25 hover:text-white"
+                }`}
+                title="Sederhanakan menjadi 1 chord dasar per bar agar lebih mudah dimainkan"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                {simplifyChords ? "Simpel (1 Bar) Aktif" : "Simpel (1 Bar)"}
+              </button>
+            </>
+          )}
 
           <button
             onClick={() => setAutoScroll((v) => !v)}
@@ -541,21 +587,23 @@ const ChordTimeline = React.memo(function ChordTimeline({
             Auto-Scroll
           </button>
 
-          <button
-            onClick={() => {
-              setEditMode((v) => !v);
-              setEditingBeat(null);
-            }}
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-              editMode
-                ? "border-[#ff4d5a]/60 bg-[#ff4d5a]/20 text-[#ff8a93]"
-                : "border-white/10 bg-white/5 text-zinc-400 hover:text-zinc-200"
-            }`}
-            title="Aktifkan untuk mengoreksi chord secara manual"
-          >
-            <Edit3 className="h-3.5 w-3.5" />
-            {editMode ? "Mode Edit" : "Edit"}
-          </button>
+          {viewMode === "chords" && (
+            <button
+              onClick={() => {
+                setEditMode((v) => !v);
+                setEditingBeat(null);
+              }}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                editMode
+                  ? "border-[#ff4d5a]/60 bg-[#ff4d5a]/20 text-[#ff8a93]"
+                  : "border-white/10 bg-white/5 text-zinc-400 hover:text-zinc-200"
+              }`}
+              title="Aktifkan untuk mengoreksi chord secara manual"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              {editMode ? "Mode Edit" : "Edit"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -626,7 +674,7 @@ const ChordTimeline = React.memo(function ChordTimeline({
           </div>
         )}
 
-      {showBeatTools && (
+      {viewMode === "chords" && showBeatTools && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#0d0d17] px-4 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Tap Tempo */}
@@ -714,55 +762,80 @@ const ChordTimeline = React.memo(function ChordTimeline({
         </div>
       )}
 
-      {editMode && (
+      {viewMode === "chords" && editMode && (
         <div className="border-b border-[#ff4d5a]/25 bg-[#ff4d5a]/10 px-4 py-2 text-xs text-[#ff9aa2]">
           Klik kotak ketukan mana saja di bawah untuk mengganti chord aslinya. Perubahan otomatis tersimpan.
         </div>
       )}
 
-      {/* Chordify-style Grid */}
-      <div
-        ref={containerRef}
-        className="relative flex-1 overflow-y-auto p-4 pb-64"
-        style={{ maxHeight: "62vh", minHeight: "380px" }}
-      >
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-          {bars.map((bar, barIdx) => {
-            const isCurrentBar = bar.barNumber === activeBarNumber;
-            const isPastBar = bar.barNumber < activeBarNumber;
-            const prevBarLastChord =
-              barIdx > 0
-                ? bars[barIdx - 1].beats[bars[barIdx - 1].beats.length - 1]
-                    ?.chord ?? null
-                : null;
-            const localActiveIdx = isCurrentBar
-              ? bar.beats.findIndex((b) => b.index === activeBeatIndex)
-              : -1;
+      {viewMode === "tab" ? (
+        <GuitarTabView
+          bars={bars}
+          beatsPerBar={beatsPerBar}
+          activeBeatIndex={activeBeatIndex}
+          activeBarNumber={activeBarNumber}
+          isPlaying={isPlaying}
+          autoScroll={autoScroll}
+          displayShift={displayShift}
+          preferFlats={preferFlats}
+          rhythmFillMode={rhythmFillMode}
+          sectionStartMap={sectionStartMap}
+          sectionBadgeClass={SECTION_BADGE_CLASS}
+          loopStart={loopStart}
+          loopEnd={loopEnd}
+          loopEnabled={loopEnabled}
+          guitarTab={guitarTab}
+          isLoadingTab={isLoadingTab}
+          onSeek={onSeek}
+          onPreviewChord={onPreviewChord}
+          onRequestInternetTab={onRequestInternetTab}
+          onSearchInternetTab={onSearchInternetTab}
+        />
+      ) : (
+        /* Chordify-style Grid */
+        <div
+          ref={containerRef}
+          className="relative flex-1 overflow-y-auto p-4 pb-64"
+          style={{ maxHeight: "62vh", minHeight: "380px" }}
+        >
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {bars.map((bar, barIdx) => {
+              const isCurrentBar = bar.barNumber === activeBarNumber;
+              const isPastBar = bar.barNumber < activeBarNumber;
+              const prevBarLastChord =
+                barIdx > 0
+                  ? bars[barIdx - 1].beats[bars[barIdx - 1].beats.length - 1]
+                      ?.chord ?? null
+                  : null;
+              const localActiveIdx = isCurrentBar
+                ? bar.beats.findIndex((b) => b.index === activeBeatIndex)
+                : -1;
 
-            return (
-              <BarCard
-                key={bar.barNumber}
-                barNumber={bar.barNumber}
-                barBeats={bar.beats}
-                prevBarLastChord={prevBarLastChord}
-                beatsPerBar={beatsPerBar}
-                isCurrentBar={isCurrentBar}
-                isPastBar={isPastBar}
-                activeBeatIndexInBar={localActiveIdx}
-                rhythmFillMode={rhythmFillMode}
-                sectionTag={sectionStartMap.get(bar.barNumber) ?? null}
-                displayShift={displayShift}
-                preferFlats={preferFlats}
-                loopStart={loopStart}
-                loopEnd={loopEnd}
-                loopEnabled={loopEnabled}
-                barRef={isCurrentBar ? activeBarRef : undefined}
-                onBeatClick={handleBeatClick}
-              />
-            );
-          })}
+              return (
+                <BarCard
+                  key={bar.barNumber}
+                  barNumber={bar.barNumber}
+                  barBeats={bar.beats}
+                  prevBarLastChord={prevBarLastChord}
+                  beatsPerBar={beatsPerBar}
+                  isCurrentBar={isCurrentBar}
+                  isPastBar={isPastBar}
+                  activeBeatIndexInBar={localActiveIdx}
+                  rhythmFillMode={rhythmFillMode}
+                  sectionTag={sectionStartMap.get(bar.barNumber) ?? null}
+                  displayShift={displayShift}
+                  preferFlats={preferFlats}
+                  loopStart={loopStart}
+                  loopEnd={loopEnd}
+                  loopEnabled={loopEnabled}
+                  barRef={isCurrentBar ? activeBarRef : undefined}
+                  onBeatClick={handleBeatClick}
+                />
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Inline Chord Editor Modal (STARRY Theme) */}
       {editingBeat && (

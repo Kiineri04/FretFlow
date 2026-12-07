@@ -33,6 +33,7 @@ from chord_engine import (
 )
 from demo_generator import generate_demo_song
 from lyrics_service import fetch_lrclib_lyrics
+from tab_service import TAB_VERSION, fetch_guitar_tab
 from youtube_service import (
     download_youtube_audio,
     extract_video_id,
@@ -532,6 +533,10 @@ class LyricsSearchPayload(BaseModel):
     query: str = ""
 
 
+class TabSearchPayload(BaseModel):
+    query: str = ""
+
+
 @app.get("/api/songs/{song_id}/lyrics")
 def get_song_lyrics(song_id: str) -> Dict[str, Any]:
     """Fetch cached v3 auto-synced Romaji lyrics (or upgrade/search LRCLIB on first open)."""
@@ -623,6 +628,45 @@ def search_song_lyrics(song_id: str, payload: LyricsSearchPayload) -> Dict[str, 
     if data.get("sections"):
         return {**lyr, "sections": data["sections"]}
     return lyr
+
+
+@app.get("/api/songs/{song_id}/tab")
+def get_song_tab(song_id: str) -> Dict[str, Any]:
+    """Fetch cached Guitar Tab or query Ultimate Guitar on first request."""
+    song_dir = SONGS_DIR / song_id
+    song_path = song_dir / "song.json"
+    data = _load_song_json(song_id)
+    cached = data.get("guitarTab")
+    if isinstance(cached, dict) and int(cached.get("tabVersion") or 0) >= TAB_VERSION:
+        return cached
+
+    tab = fetch_guitar_tab(
+        title=data.get("title", ""),
+        artist_hint=data.get("channel", ""),
+    )
+    data["guitarTab"] = tab
+    if song_path.exists():
+        with open(song_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    return tab
+
+
+@app.post("/api/songs/{song_id}/tab")
+def search_song_tab(song_id: str, payload: TabSearchPayload) -> Dict[str, Any]:
+    """Search Ultimate Guitar for ASCII guitar tabs using a custom query."""
+    song_dir = SONGS_DIR / song_id
+    song_path = song_dir / "song.json"
+    data = _load_song_json(song_id)
+    tab = fetch_guitar_tab(
+        title=data.get("title", ""),
+        artist_hint=data.get("channel", ""),
+        custom_query=payload.query,
+    )
+    data["guitarTab"] = tab
+    if song_path.exists():
+        with open(song_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    return tab
 
 
 @app.get("/api/songs/{song_id}/stems/{stem_name}")
