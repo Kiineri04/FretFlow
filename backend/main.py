@@ -1,5 +1,5 @@
 """
-FretFlow FastAPI Backend Server
+Korda FastAPI Backend Server
 Handles audio upload, async Demucs 6-stem separation & chord detection jobs,
 saved song library, stem streaming, chord edits, and built-in demo song creation.
 """
@@ -48,7 +48,7 @@ UPLOADS_DIR = STORAGE_DIR / "uploads"
 SONGS_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="FretFlow Guitar Studio API", version="1.0.0")
+app = FastAPI(title="Korda Guitar Studio API", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,

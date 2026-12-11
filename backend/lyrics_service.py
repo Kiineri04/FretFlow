@@ -24,7 +24,7 @@ from internet_chords import (
 LRC_TIMESTAMP_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 LRC_META_RE = re.compile(r"^\[[a-zA-Z]+:[^\]]*\]$")
 JP_CHAR_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
-LRCLIB_USER_AGENT = "FretFlow/1.0 (https://github.com/fretflow)"
+LRCLIB_USER_AGENT = "Korda/1.0 (https://github.com/Kiineri04/Korda)"
 
 _KAKASI = None
 

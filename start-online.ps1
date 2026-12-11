@@ -1,4 +1,4 @@
-﻿# FretFlow Studio — Online HTTPS Launcher (Backend AI + Frontend + Cloudflare Tunnel)
+﻿# Korda Studio — Online HTTPS Launcher (Backend AI + Frontend + Cloudflare Tunnel)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -21,7 +21,7 @@ if (-not $Cloudflared) {
 }
 
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "  FretFlow Guitar Studio — ONLINE HTTPS (HP & Internet)" -ForegroundColor Yellow
+Write-Host "  Korda Guitar Studio — ONLINE HTTPS (HP & Internet)" -ForegroundColor Yellow
 Write-Host "==========================================================" -ForegroundColor Cyan
 
 Write-Host "[1/3] Menyalakan Backend AI Python (127.0.0.1:8000)..." -ForegroundColor Green

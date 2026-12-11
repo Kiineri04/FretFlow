@@ -1,4 +1,4 @@
-# FretFlow — Guitar Play-Along & 6-Stem AI Studio
+# Korda — Guitar Play-Along & 6-Stem AI Studio
 
 Aplikasi web lokal untuk berlatih gitar ala **Chordify** dilengkapi pemisah 6 instrumen AI (**Demucs `htdemucs_6s`**) agar kamu bisa mengecilkan/mematikan gitar asli (*Guitar Minus-One*), vokal, drum, bass, piano, atau instrumen lainnya secara real-time.
 

@@ -10,7 +10,7 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "FretFlow × STARRY — Kessoku Guitar Studio",
+  title: "Korda × STARRY — Kessoku Guitar Studio",
   description:
     "Main gitar bareng lagu favoritmu dengan chord berjalan presisi 0 ms, diagram fretboard interaktif, dan pemisah 6 instrumen AI.",
   manifest: "/manifest.webmanifest",
@@ -25,7 +25,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "FretFlow",
+    title: "Korda",
   },
 };
 

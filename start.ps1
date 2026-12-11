@@ -1,4 +1,4 @@
-﻿# FretFlow Studio — One-Click Launcher (Backend AI + Frontend Next.js)
+﻿# Korda Studio — One-Click Launcher (Backend AI + Frontend Next.js)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -12,7 +12,7 @@ if (-not (Test-Path $VenvPython)) {
 }
 
 Write-Host "=========================================" -ForegroundColor Cyan
-Write-Host "  FretFlow Guitar Studio Launcher" -ForegroundColor Yellow
+Write-Host "  Korda Guitar Studio Launcher" -ForegroundColor Yellow
 Write-Host "=========================================" -ForegroundColor Cyan
 Write-Host "Starting Python AI Backend (http://127.0.0.1:8000)..." -ForegroundColor Green
 
@@ -33,7 +33,7 @@ $FrontendProc = Start-Process -FilePath $NpmCmd `
     -PassThru
 
 Write-Host ""
-Write-Host "FretFlow berjalan!" -ForegroundColor Cyan
+Write-Host "Korda berjalan!" -ForegroundColor Cyan
 Write-Host "  Buka browser: http://localhost:3000" -ForegroundColor Yellow
 Write-Host "  Tekan CTRL+C atau tutup jendela ini untuk menghentikan." -ForegroundColor DarkGray
 

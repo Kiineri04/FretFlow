@@ -1,4 +1,4 @@
 @echo off
-title FretFlow Guitar Studio
+title Korda Guitar Studio
 powershell -ExecutionPolicy Bypass -File "%~dp0start.ps1"
 pause

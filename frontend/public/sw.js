@@ -1,4 +1,4 @@
-// FretFlow Service Worker — lightweight pass-through for native PWA installability
+// Korda Service Worker — lightweight pass-through for native PWA installability
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
 });

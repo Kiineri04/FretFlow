@@ -84,7 +84,7 @@ const ZERO_LEVELS: Record<StemName, number> = {
   other: 0,
 };
 
-export default function FretFlowStudioPage() {
+export default function KordaStudioPage() {
   const engineRef = useRef<StemAudioEngine | null>(null);
   const ytPlayerRef = useRef<YouTubePlayerHandle | null>(null);
 
@@ -177,7 +177,7 @@ export default function FretFlowStudioPage() {
   // Auto-enable Mobile Eco Mode ("Mode Hemat") on phones/tablets, persist user override
   useEffect(() => {
     try {
-      const saved = localStorage.getItem("fretflow_eco_mode");
+      const saved = localStorage.getItem("korda_eco_mode") ?? localStorage.getItem("fretflow_eco_mode");
       if (saved === "1" || saved === "0") {
         setEcoMode(saved === "1");
       } else {
@@ -225,7 +225,7 @@ export default function FretFlowStudioPage() {
     setIsLoadingTab(false);
     let savedOff = 0;
     try {
-      const rawOff = localStorage.getItem(`fretflow_lyric_offset_${meta.id}`);
+      const rawOff = localStorage.getItem(`korda_lyric_offset_${meta.id}`) ?? localStorage.getItem(`fretflow_lyric_offset_${meta.id}`);
       if (rawOff !== null) {
         const parsed = Number(rawOff);
         if (Number.isFinite(parsed)) savedOff = parsed;
@@ -1034,7 +1034,7 @@ export default function FretFlowStudioPage() {
       const next = !prev;
       if (next) setShowVideoInEco(false);
       try {
-        localStorage.setItem("fretflow_eco_mode", next ? "1" : "0");
+        localStorage.setItem("korda_eco_mode", next ? "1" : "0");
       } catch {
         // ignore
       }
@@ -1120,7 +1120,7 @@ export default function FretFlowStudioPage() {
         const next = Math.round((v + delta) * 10) / 10;
         if (activeSong?.id) {
           try {
-            localStorage.setItem(`fretflow_lyric_offset_${activeSong.id}`, String(next));
+            localStorage.setItem(`korda_lyric_offset_${activeSong.id}`, String(next));
           } catch {
             // ignore
           }
@@ -1135,6 +1135,7 @@ export default function FretFlowStudioPage() {
     setLyricsOffsetSec(0);
     if (activeSong?.id) {
       try {
+        localStorage.removeItem(`korda_lyric_offset_${activeSong.id}`);
         localStorage.removeItem(`fretflow_lyric_offset_${activeSong.id}`);
       } catch {
         // ignore
@@ -1149,7 +1150,7 @@ export default function FretFlowStudioPage() {
       setLyricsOffsetSec(next);
       if (activeSong?.id) {
         try {
-          localStorage.setItem(`fretflow_lyric_offset_${activeSong.id}`, String(next));
+          localStorage.setItem(`korda_lyric_offset_${activeSong.id}`, String(next));
         } catch {
           // ignore
         }
@@ -1292,7 +1293,7 @@ export default function FretFlowStudioPage() {
               <div>
                 <div className="flex items-center gap-2">
                   <h1 className="text-base font-black tracking-tight text-white">
-                    FretFlow
+                    Korda
                   </h1>
                   <span className="rounded bg-[#ff4fa3]/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold uppercase tracking-widest text-[#ff86c1] ring-1 ring-[#ff4fa3]/40">
                     STARRY

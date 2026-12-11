@@ -86,7 +86,7 @@ def romaji_key(text: str) -> str:
 def classify_section_header(raw: str) -> Optional[str]:
     """
     Map bracketed section headers (e.g. 'Pre-Chorus 1', 'Instrumental Interlude',
-    'Guitar Solo', 'Break') into canonical FretFlow kinds, or None if noise.
+    'Guitar Solo', 'Break') into canonical Korda kinds, or None if noise.
     """
     if not raw:
         return None
