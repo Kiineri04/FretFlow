@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Guitar, Volume2 } from "lucide-react";
 import { getGuitarVoicings, GuitarVoicing } from "@/lib/guitarChords";
 
@@ -291,6 +291,7 @@ interface GuitarChordCardProps {
   capo: number;
   beatInBar: number;
   beatsPerBar: number;
+  easyChordMode?: boolean;
   onStrumChord?: (frets: [number, number, number, number, number, number]) => void;
 }
 
@@ -307,18 +308,34 @@ const GuitarChordCard = React.memo(function GuitarChordCard({
   capo,
   beatInBar,
   beatsPerBar,
+  easyChordMode = false,
   onStrumChord,
 }: GuitarChordCardProps) {
   const [voicingIdx, setVoicingIdx] = useState(0);
-  const voicings = getGuitarVoicings(currentChord);
-  const nextVoicings = nextChord ? getGuitarVoicings(nextChord) : [];
+  const voicings = useMemo(() => getGuitarVoicings(currentChord), [currentChord]);
+  const nextVoicings = useMemo(
+    () => (nextChord ? getGuitarVoicings(nextChord) : []),
+    [nextChord]
+  );
+
+  const defaultIdx = useMemo(() => {
+    if (!easyChordMode) return 0;
+    const easyIdx = voicings.findIndex((v) => v.label?.toLowerCase() === "easy");
+    return easyIdx >= 0 ? easyIdx : 0;
+  }, [easyChordMode, voicings]);
+
+  const nextDefaultIdx = useMemo(() => {
+    if (!easyChordMode) return 0;
+    const easyIdx = nextVoicings.findIndex((v) => v.label?.toLowerCase() === "easy");
+    return easyIdx >= 0 ? easyIdx : 0;
+  }, [easyChordMode, nextVoicings]);
 
   useEffect(() => {
-    setVoicingIdx(0);
-  }, [currentChord]);
+    setVoicingIdx(defaultIdx);
+  }, [currentChord, defaultIdx]);
 
   const activeVoicing = voicings[voicingIdx] ?? voicings[0] ?? null;
-  const nextVoicing = nextVoicings[0] ?? null;
+  const nextVoicing = nextVoicings[nextDefaultIdx] ?? nextVoicings[0] ?? null;
 
   return (
     <div className="starry-card flex flex-col gap-3 rounded-2xl p-4">

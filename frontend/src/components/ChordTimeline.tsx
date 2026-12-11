@@ -39,6 +39,7 @@ interface ChordTimelineProps {
   isReanalyzingRhythm?: boolean;
   internetMatch?: InternetChordMatch | null;
   currentCapo?: number;
+  easyChordMode?: boolean;
   isOptimizingInternet?: boolean;
   sections?: SongSection[];
   loopStart: number | null;
@@ -55,6 +56,7 @@ interface ChordTimelineProps {
   onToggleRhythmFill: () => void;
   onReanalyzeRhythm?: () => void;
   onOptimizeInternet?: () => void;
+  onToggleEasyChord?: () => void;
   onApplyCapo?: (capo: number) => void;
   onChangeGridMultiplier: (m: 0.5 | 1 | 2) => void;
   onSetCustomBpm: (bpm: number | null, phaseAnchorSec?: number | null) => void;
@@ -287,6 +289,7 @@ const ChordTimeline = React.memo(function ChordTimeline({
   isReanalyzingRhythm = false,
   internetMatch = null,
   currentCapo = 0,
+  easyChordMode = false,
   isOptimizingInternet = false,
   sections,
   loopStart,
@@ -303,6 +306,7 @@ const ChordTimeline = React.memo(function ChordTimeline({
   onToggleRhythmFill,
   onReanalyzeRhythm,
   onOptimizeInternet,
+  onToggleEasyChord,
   onApplyCapo,
   onChangeGridMultiplier,
   onSetCustomBpm,
@@ -495,16 +499,21 @@ const ChordTimeline = React.memo(function ChordTimeline({
             </button>
           )}
 
-          {viewMode === "chords" && onOptimizeInternet && (
+          {viewMode === "chords" && onToggleEasyChord && (
             <button
-              onClick={onOptimizeInternet}
+              onClick={onToggleEasyChord}
               disabled={isOptimizingInternet}
+              aria-pressed={easyChordMode}
               className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition disabled:opacity-50 ${
-                internetMatch?.verified
-                  ? "border-emerald-400/50 bg-emerald-500/15 text-emerald-300"
-                  : "border-[#ffd43b]/40 bg-[#ffd43b]/10 text-[#ffe066] hover:bg-[#ffd43b]/20"
+                easyChordMode
+                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.2)]"
+                  : "border-white/10 bg-white/5 text-zinc-300 hover:border-white/25 hover:text-white"
               }`}
-              title="Bandingkan dengan chord gitar di internet & ganti ke chord lebih mudah (less barre)"
+              title={
+                easyChordMode
+                  ? "Mode Chord Mudah AKTIF (Capo otomatis less-barre, chord 7/sus disederhanakan, posisi jari mudah). Klik untuk mematikan."
+                  : "Aktifkan Mode Chord Mudah (Capo otomatis less-barre, sederhanakan chord 7/sus, & posisi jari mudah)"
+              }
             >
               {isOptimizingInternet ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -512,6 +521,17 @@ const ChordTimeline = React.memo(function ChordTimeline({
                 <Globe className="h-3.5 w-3.5" />
               )}
               <span>Chord Mudah</span>
+              <span
+                className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition-colors ${
+                  easyChordMode ? "bg-emerald-400" : "bg-zinc-600"
+                }`}
+              >
+                <span
+                  className={`h-3 w-3 rounded-full bg-white shadow transition-transform ${
+                    easyChordMode ? "translate-x-3" : "translate-x-0"
+                  }`}
+                />
+              </span>
             </button>
           )}
         </div>
@@ -608,71 +628,101 @@ const ChordTimeline = React.memo(function ChordTimeline({
       </div>
 
       {/* Internet Match / Less-Barre Status Strip */}
-      {internetMatch &&
-        ((internetMatch.found && internetMatch.verified) ||
-          (internetMatch.recommendedCapo > 0 &&
-            internetMatch.rawBarrePct > internetMatch.easyBarrePct)) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0d121c] px-4 py-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-2 text-zinc-300">
-              {internetMatch.found && internetMatch.verified ? (
-                <>
-                  <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-300">
-                    <Globe className="h-3 w-3" />
-                    Cocok dgn {internetMatch.source}
-                  </span>
-                  {internetMatch.url ? (
-                    <a
-                      href={internetMatch.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-zinc-400 underline-offset-2 hover:text-white hover:underline"
-                    >
-                      <span>{internetMatch.matchedTitle}</span>
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  ) : (
-                    <span className="text-zinc-400">
-                      {internetMatch.matchedTitle}
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded bg-[#ffd43b]/15 px-1.5 py-0.5 font-semibold text-[#ffe066]">
-                  Optimasi Less-Barre
+      {(easyChordMode ||
+        (internetMatch &&
+          ((internetMatch.found && internetMatch.verified) ||
+            (internetMatch.recommendedCapo > 0 &&
+              internetMatch.rawBarrePct > internetMatch.easyBarrePct)))) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0d121c] px-4 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-zinc-300">
+            {easyChordMode && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 font-bold text-emerald-300">
+                Chord Mudah ON
+              </span>
+            )}
+            {internetMatch && internetMatch.found && internetMatch.verified ? (
+              <>
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-300">
+                  <Globe className="h-3 w-3" />
+                  Cocok dgn {internetMatch.source}
                 </span>
-              )}
+                {internetMatch.url ? (
+                  <a
+                    href={internetMatch.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-zinc-400 underline-offset-2 hover:text-white hover:underline"
+                  >
+                    <span>{internetMatch.matchedTitle}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : (
+                  <span className="text-zinc-400">
+                    {internetMatch.matchedTitle}
+                  </span>
+                )}
+              </>
+            ) : internetMatch &&
+              internetMatch.recommendedCapo > 0 &&
+              internetMatch.rawBarrePct > internetMatch.easyBarrePct ? (
+              <span className="inline-flex items-center gap-1 rounded bg-[#ffd43b]/15 px-1.5 py-0.5 font-semibold text-[#ffe066]">
+                Optimasi Less-Barre
+              </span>
+            ) : (
+              <span className="text-zinc-400">
+                Capo otomatis less-barre, chord 7/sus disederhanakan, &amp; posisi jari mudah
+              </span>
+            )}
+            {internetMatch && (
               <span className="font-mono text-zinc-400">
                 Barre: <strong className="text-zinc-200">{internetMatch.rawBarrePct}%</strong>{" "}
                 → <strong className="text-emerald-300">{internetMatch.easyBarrePct}%</strong>
               </span>
-            </div>
-
-            {onApplyCapo && internetMatch.recommendedCapo > 0 && (
-              <div className="flex items-center gap-1.5">
-                {currentCapo === internetMatch.recommendedCapo ? (
-                  <>
-                    <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-mono font-bold text-emerald-300">
-                      Capo {internetMatch.recommendedCapo} Aktif
-                    </span>
-                    <button
-                      onClick={() => onApplyCapo(0)}
-                      className="rounded border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-zinc-300 hover:bg-white/15"
-                    >
-                      Capo 0
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    onClick={() => onApplyCapo(internetMatch.recommendedCapo)}
-                    className="rounded border border-[#ffd43b]/50 bg-[#ffd43b]/15 px-2 py-0.5 font-mono font-bold text-[#ffd43b] hover:bg-[#ffd43b]/25"
-                  >
-                    Pakai Capo {internetMatch.recommendedCapo}
-                  </button>
-                )}
-              </div>
             )}
           </div>
-        )}
+
+          {((onApplyCapo && internetMatch && internetMatch.recommendedCapo > 0) ||
+            onOptimizeInternet) && (
+            <div className="flex items-center gap-1.5">
+              {onApplyCapo && internetMatch && internetMatch.recommendedCapo > 0 && (
+                <>
+                  {currentCapo === internetMatch.recommendedCapo ? (
+                    <>
+                      <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-mono font-bold text-emerald-300">
+                        Capo {internetMatch.recommendedCapo} Aktif
+                      </span>
+                      <button
+                        onClick={() => onApplyCapo(0)}
+                        className="rounded border border-white/15 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-zinc-300 hover:bg-white/15"
+                      >
+                        Capo 0
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      onClick={() => onApplyCapo(internetMatch.recommendedCapo)}
+                      className="rounded border border-[#ffd43b]/50 bg-[#ffd43b]/15 px-2 py-0.5 font-mono font-bold text-[#ffd43b] hover:bg-[#ffd43b]/25"
+                    >
+                      Pakai Capo {internetMatch.recommendedCapo}
+                    </button>
+                  )}
+                </>
+              )}
+              {onOptimizeInternet && (
+                <button
+                  onClick={onOptimizeInternet}
+                  disabled={isOptimizingInternet}
+                  title="Cek ulang referensi chord gitar di internet"
+                  className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] text-zinc-300 transition hover:bg-white/15 hover:text-white disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-2.5 w-2.5 ${isOptimizingInternet ? "animate-spin" : ""}`} />
+                  <span>Cek Internet</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {viewMode === "chords" && showBeatTools && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 bg-[#0d0d17] px-4 py-2.5 text-xs">

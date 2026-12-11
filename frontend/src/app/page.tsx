@@ -48,6 +48,7 @@ import {
   rescaleBeatGrid,
   shiftBarDownbeat,
   simplifyBeatsToOnePerBar,
+  simplifyChordQuality,
   transposeChord,
   transposeKeyLabel,
 } from "@/lib/musicTheory";
@@ -114,6 +115,7 @@ export default function KordaStudioPage() {
   const [transpose, setTranspose] = useState(0);
   const [syncOffsetMs, setSyncOffsetMs] = useState(0);
   const [simplifyChords, setSimplifyChords] = useState(false);
+  const [easyChordMode, setEasyChordMode] = useState(false);
   const [gridMultiplier, setGridMultiplier] = useState<0.5 | 1 | 2>(1);
   const [customBpm, setCustomBpm] = useState<number | null>(null);
   const [customPhaseSec, setCustomPhaseSec] = useState<number | null>(null);
@@ -149,6 +151,9 @@ export default function KordaStudioPage() {
 
   const capoRef = useRef(capo);
   capoRef.current = capo;
+  const easyChordModeRef = useRef(easyChordMode);
+  easyChordModeRef.current = easyChordMode;
+  const preEasyCapoRef = useRef(0);
   const ecoModeRef = useRef(ecoMode);
   ecoModeRef.current = ecoMode;
   const syncedTimeRef = useRef(0);
@@ -185,6 +190,11 @@ export default function KordaStudioPage() {
           window.innerWidth < 768 ||
           window.matchMedia("(pointer: coarse)").matches;
         setEcoMode(isMobile);
+      }
+      const savedEasy = localStorage.getItem("korda_easy_chord_mode");
+      if (savedEasy === "1") {
+        easyChordModeRef.current = true;
+        setEasyChordMode(true);
       }
     } catch {
       // ignore storage errors
@@ -266,10 +276,15 @@ export default function KordaStudioPage() {
     }
     setCurrentTime(0);
     setDuration(meta.duration);
-    const recCapo = meta.internetMatch?.recommendedCapo ?? 0;
-    const rawB = meta.internetMatch?.rawBarrePct ?? 0;
-    const easyB = meta.internetMatch?.easyBarrePct ?? 0;
-    setCapo(recCapo > 0 && rawB - easyB >= 12 ? recCapo : 0);
+    preEasyCapoRef.current = 0;
+    if (easyChordModeRef.current) {
+      const inetCapo = meta.internetMatch?.recommendedCapo ?? 0;
+      const bestCapo =
+        inetCapo > 0 ? inetCapo : recommendEasyCapo(meta.uniqueChords).capo;
+      setCapo(bestCapo);
+    } else {
+      setCapo(0);
+    }
     setTranspose(0);
     setGridMultiplier(1);
     setCustomBpm(null);
@@ -428,7 +443,9 @@ export default function KordaStudioPage() {
     const shifted = shiftBarDownbeat(scaled, barShift, bpb);
     const simplified = simplifyChords
       ? simplifyBeatsToOnePerBar(shifted, bpb)
-      : shifted;
+      : easyChordMode
+        ? shifted.map((b) => ({ ...b, chord: simplifyChordQuality(b.chord) }))
+        : shifted;
     return rhythmFillMode
       ? fillSilentGapsForRhythmCover(simplified)
       : simplified;
@@ -439,6 +456,7 @@ export default function KordaStudioPage() {
     gridMultiplier,
     barShift,
     simplifyChords,
+    easyChordMode,
     rhythmFillMode,
   ]);
 
@@ -448,11 +466,11 @@ export default function KordaStudioPage() {
 
   const effectiveUniqueChords = useMemo(() => {
     if (!activeSong) return [];
-    if (!simplifyChords) return activeSong.uniqueChords;
+    if (!simplifyChords && !easyChordMode) return activeSong.uniqueChords;
     return Array.from(
       new Set(effectiveBeats.map((b) => b.chord).filter((c) => c && c !== "N"))
     );
-  }, [activeSong, simplifyChords, effectiveBeats]);
+  }, [activeSong, simplifyChords, easyChordMode, effectiveBeats]);
 
   // Active beat computation (incorporates user Sync ±ms fine-tuning)
   const syncedTime = Math.max(0, currentTime + syncOffsetMs / 1000);
@@ -1071,7 +1089,7 @@ export default function KordaStudioPage() {
       setActiveSong(updated);
       setStrumPatternId("auto");
       const recCapo = updated.internetMatch?.recommendedCapo ?? 0;
-      if (recCapo > 0) {
+      if (easyChordModeRef.current && recCapo > 0) {
         setCapo(recCapo);
       }
     } catch (err) {
@@ -1084,6 +1102,54 @@ export default function KordaStudioPage() {
       setIsOptimizingInternet(false);
     }
   }, [activeSong]);
+
+  const handleToggleEasyChord = useCallback(() => {
+    const next = !easyChordMode;
+    easyChordModeRef.current = next;
+    setEasyChordMode(next);
+    try {
+      localStorage.setItem("korda_easy_chord_mode", next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    if (next) {
+      preEasyCapoRef.current = capoRef.current;
+      if (activeSong) {
+        const inetCapo = activeSong.internetMatch?.recommendedCapo ?? 0;
+        const bestCapo =
+          inetCapo > 0
+            ? inetCapo
+            : recommendEasyCapo(activeSong.uniqueChords).capo;
+        setCapo(bestCapo);
+        if (!activeSong.internetMatch && !isOptimizingInternet) {
+          const songId = activeSong.id;
+          setIsOptimizingInternet(true);
+          optimizeSongWithInternet(songId)
+            .then((updated) => {
+              if (activeSongIdRef.current !== songId) return;
+              setActiveSong(updated);
+              setStrumPatternId("auto");
+              if (easyChordModeRef.current) {
+                const recCapo = updated.internetMatch?.recommendedCapo ?? 0;
+                if (recCapo > 0) setCapo(recCapo);
+              }
+            })
+            .catch((err) => {
+              setBackendError(
+                err instanceof Error
+                  ? err.message
+                  : "Gagal membandingkan chord dengan internet"
+              );
+            })
+            .finally(() => {
+              setIsOptimizingInternet(false);
+            });
+        }
+      }
+    } else {
+      setCapo(preEasyCapoRef.current);
+    }
+  }, [easyChordMode, activeSong, isOptimizingInternet]);
 
   const handleLoopSection = useCallback(
     (sec: SongSection) => {
@@ -1171,7 +1237,11 @@ export default function KordaStudioPage() {
     if (!engine || !chordName || chordName === "N") return;
     const voicings = getGuitarVoicings(chordName);
     if (voicings.length > 0) {
-      engine.playGuitarStrum(voicings[0].frets, capoRef.current);
+      const chosen =
+        (easyChordModeRef.current
+          ? voicings.find((v) => v.label?.toLowerCase() === "easy")
+          : undefined) ?? voicings[0];
+      engine.playGuitarStrum(chosen.frets, capoRef.current);
     }
   }, []);
 
@@ -1764,6 +1834,7 @@ export default function KordaStudioPage() {
                   isReanalyzingRhythm={isReanalyzingRhythm}
                   internetMatch={activeSong.internetMatch}
                   currentCapo={capo}
+                  easyChordMode={easyChordMode}
                   isOptimizingInternet={isOptimizingInternet}
                   sections={activeSong.sections}
                   loopStart={loopStart}
@@ -1780,6 +1851,7 @@ export default function KordaStudioPage() {
                   onToggleRhythmFill={handleToggleRhythmFill}
                   onReanalyzeRhythm={handleReanalyzeRhythm}
                   onOptimizeInternet={handleOptimizeInternet}
+                  onToggleEasyChord={handleToggleEasyChord}
                   onApplyCapo={setCapo}
                   onChangeGridMultiplier={handleChangeGridMultiplier}
                   onSetCustomBpm={handleSetCustomBpm}
@@ -1842,6 +1914,7 @@ export default function KordaStudioPage() {
                   currentChord={displayCurrentChord}
                   nextChord={displayNextChord}
                   capo={capo}
+                  easyChordMode={easyChordMode}
                   beatInBar={activeBeat?.beatInBar ?? 1}
                   beatsPerBar={activeSong.beatsPerBar || 4}
                   onStrumChord={handleStrumChord}
