@@ -23,6 +23,7 @@ import {
   fetchSong,
   fetchSongGpTab,
   fetchSongLyrics,
+  fetchSongMelodyTab,
   fetchSongTab,
   fetchSongs,
   GuitarProTabData,
@@ -31,7 +32,9 @@ import {
   importYouTubeSong,
   JobStatus,
   LyricsData,
+  MelodyTabData,
   optimizeSongWithInternet,
+  reanalyzeSongMelodyTab,
   reanalyzeSongRhythm,
   searchSongLyrics,
   searchSongTab,
@@ -134,6 +137,8 @@ export default function KordaStudioPage() {
   const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
   const [lyricsOffsetSec, setLyricsOffsetSec] = useState(0);
   const [timelineView, setTimelineView] = useState<"chords" | "tab">("chords");
+  const [melodyTab, setMelodyTab] = useState<MelodyTabData | null>(null);
+  const [isLoadingMelodyTab, setIsLoadingMelodyTab] = useState(false);
   const [guitarTab, setGuitarTab] = useState<GuitarTabData | null>(null);
   const [isLoadingTab, setIsLoadingTab] = useState(false);
   const [gpTab, setGpTab] = useState<GuitarProTabData | null>(null);
@@ -238,6 +243,8 @@ export default function KordaStudioPage() {
     setPendingSong(null);
     setActiveSong(meta);
     activeSongIdRef.current = meta.id;
+    setMelodyTab(null);
+    setIsLoadingMelodyTab(false);
     setGuitarTab(meta.guitarTab ?? null);
     setIsLoadingTab(false);
     setGpTab(null);
@@ -1274,6 +1281,46 @@ export default function KordaStudioPage() {
     }
   }, []);
 
+  const handleRequestMelodyTab = useCallback(async () => {
+    if (!activeSong) return;
+    const songId = activeSong.id;
+    setIsLoadingMelodyTab(true);
+    try {
+      const tab = await fetchSongMelodyTab(songId);
+      if (activeSongIdRef.current === songId) {
+        setMelodyTab(tab);
+      }
+    } catch {
+      if (activeSongIdRef.current === songId) {
+        setMelodyTab({ found: false, tracks: [] });
+      }
+    } finally {
+      if (activeSongIdRef.current === songId) {
+        setIsLoadingMelodyTab(false);
+      }
+    }
+  }, [activeSong]);
+
+  const handleReanalyzeMelodyTab = useCallback(async () => {
+    if (!activeSong) return;
+    const songId = activeSong.id;
+    setIsLoadingMelodyTab(true);
+    try {
+      const tab = await reanalyzeSongMelodyTab(songId);
+      if (activeSongIdRef.current === songId) {
+        setMelodyTab(tab);
+      }
+    } catch {
+      if (activeSongIdRef.current === songId) {
+        setMelodyTab({ found: false, tracks: [] });
+      }
+    } finally {
+      if (activeSongIdRef.current === songId) {
+        setIsLoadingMelodyTab(false);
+      }
+    }
+  }, [activeSong]);
+
   const handleRequestInternetTab = useCallback(async () => {
     if (!activeSong) return;
     const songId = activeSong.id;
@@ -1927,11 +1974,15 @@ export default function KordaStudioPage() {
                   songTitle={activeSong.title}
                   songArtist={activeSong.channel}
                   songDuration={activeSong.duration}
+                  melodyTab={melodyTab}
+                  isLoadingMelodyTab={isLoadingMelodyTab}
                   guitarTab={guitarTab}
                   isLoadingTab={isLoadingTab}
                   gpTab={gpTab}
                   isLoadingGpTab={isLoadingGpTab}
                   onChangeViewMode={setTimelineView}
+                  onRequestMelodyTab={handleRequestMelodyTab}
+                  onReanalyzeMelodyTab={handleReanalyzeMelodyTab}
                   onRequestInternetTab={handleRequestInternetTab}
                   onSearchInternetTab={handleSearchInternetTab}
                   onUploadGpTab={handleUploadGpTab}

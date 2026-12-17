@@ -1,5 +1,5 @@
-import type { GuitarProTabData } from "@/lib/tabSheet";
-export type { GuitarProTabData } from "@/lib/tabSheet";
+import type { GuitarProTabData, MelodyTabData } from "@/lib/tabSheet";
+export type { GuitarProTabData, MelodyTabData } from "@/lib/tabSheet";
 
 // Use relative `/api/...` by default so Next.js proxies cleanly on localhost, LAN, and Cloudflare Tunnel HTTPS!
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
@@ -388,6 +388,20 @@ export async function deleteSongGpTab(songId: string): Promise<void> {
     method: "DELETE",
   });
   if (!res.ok) throw new Error("Gagal menghapus Guitar Pro tab");
+}
+
+export async function fetchSongMelodyTab(songId: string): Promise<MelodyTabData> {
+  const res = await fetch(`${API_BASE}/api/songs/${songId}/tab/melody`);
+  if (!res.ok) throw new Error("Gagal mengekstrak tab melodi");
+  return res.json();
+}
+
+export async function reanalyzeSongMelodyTab(songId: string): Promise<MelodyTabData> {
+  const res = await fetch(`${API_BASE}/api/songs/${songId}/tab/melody`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error("Gagal memindai ulang tab melodi");
+  return res.json();
 }
 
 export function getStemAudioUrl(songId: string, stem: StemName | "original"): string {

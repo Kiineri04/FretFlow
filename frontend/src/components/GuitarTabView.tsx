@@ -8,6 +8,7 @@ import {
   Globe,
   Guitar,
   Loader2,
+  Mic,
   Moon,
   Music2,
   Pause,
@@ -25,11 +26,13 @@ import {
   ChordBeat,
   GuitarProTabData,
   GuitarTabData,
+  MelodyTabData,
   SongSection,
 } from "@/lib/api";
 import {
   buildSyncedTabTrack,
   parseAsciiTabToTrack,
+  shiftTrackBySemitones,
   TabNote,
   TabPlayStyle,
 } from "@/lib/tabSheet";
@@ -55,6 +58,8 @@ interface GuitarTabViewProps {
   loopStart: number | null;
   loopEnd: number | null;
   loopEnabled: boolean;
+  melodyTab?: MelodyTabData | null;
+  isLoadingMelodyTab?: boolean;
   guitarTab?: GuitarTabData | null;
   isLoadingTab?: boolean;
   gpTab?: GuitarProTabData | null;
@@ -67,6 +72,8 @@ interface GuitarTabViewProps {
     strum?: "down" | "up"
   ) => void;
   onLoopMeasure?: (startSec: number, endSec: number) => void;
+  onRequestMelodyTab?: () => void;
+  onReanalyzeMelodyTab?: () => Promise<void>;
   onRequestInternetTab?: () => void;
   onSearchInternetTab?: (query: string) => Promise<void>;
   onUploadGpTab?: (file: File) => Promise<void>;
@@ -103,6 +110,8 @@ const GuitarTabView = React.memo(function GuitarTabView({
   loopStart,
   loopEnd,
   loopEnabled,
+  melodyTab = null,
+  isLoadingMelodyTab = false,
   guitarTab = null,
   isLoadingTab = false,
   gpTab = null,
@@ -110,14 +119,21 @@ const GuitarTabView = React.memo(function GuitarTabView({
   onSeek,
   onPreviewTabNotes,
   onLoopMeasure,
+  onRequestMelodyTab,
+  onReanalyzeMelodyTab,
   onRequestInternetTab,
   onSearchInternetTab,
   onUploadGpTab,
   onDeleteGpTab,
 }: GuitarTabViewProps) {
-  const [subMode, setSubMode] = useState<"synced" | "internet" | "gp">("synced");
+  const [subMode, setSubMode] = useState<"melody" | "synced" | "internet" | "gp">(
+    "melody"
+  );
+  const [selectedMelodyTrackIdx, setSelectedMelodyTrackIdx] = useState(0);
+  const [reanalyzingMelody, setReanalyzingMelody] = useState(false);
+  const [showChordsOnMelody, setShowChordsOnMelody] = useState(false);
   const [styleMode, setStyleMode] = useState<TabPlayStyle>("strum");
-  const [paperTheme, setPaperTheme] = useState<"light" | "dark">("light");
+  const [paperTheme, setPaperTheme] = useState<"light" | "dark">("dark");
   const [sheetZoom, setSheetZoom] = useState(1.0);
   const [internetViewStyle, setInternetViewStyle] = useState<"songsterr" | "ascii">(
     "songsterr"
@@ -135,7 +151,28 @@ const GuitarTabView = React.memo(function GuitarTabView({
   const asciiContainerRef = useRef<HTMLDivElement | null>(null);
   const gpFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Build Songsterr-formatted track for Synced Tab (0 ms)
+  // Trigger AI melody transcription when user enters Tab Melodi (default!)
+  useEffect(() => {
+    if (subMode === "melody" && melodyTab === null && !isLoadingMelodyTab) {
+      onRequestMelodyTab?.();
+    }
+  }, [subMode, melodyTab, isLoadingMelodyTab, onRequestMelodyTab]);
+
+  // Reset selected melody track index when song changes
+  useEffect(() => {
+    setSelectedMelodyTrackIdx(0);
+  }, [melodyTab?.tracks?.length, songTitle]);
+
+  const activeMelodyTrack = useMemo(() => {
+    if (!melodyTab?.found || !melodyTab.tracks || melodyTab.tracks.length === 0) {
+      return null;
+    }
+    const baseTrack =
+      melodyTab.tracks[selectedMelodyTrackIdx] ?? melodyTab.tracks[0];
+    return shiftTrackBySemitones(baseTrack, displayShift);
+  }, [melodyTab, selectedMelodyTrackIdx, displayShift]);
+
+  // Build Songsterr-formatted track for Tab Ritmik (0 ms chord patterns)
   const syncedTrack = useMemo(
     () =>
       buildSyncedTabTrack({
@@ -205,6 +242,16 @@ const GuitarTabView = React.memo(function GuitarTabView({
     return () => clearInterval(timer);
   }, [subMode, internetViewStyle, asciiAutoScroll, isPlaying, scrollSpeed]);
 
+  const handleReanalyzeMelody = async () => {
+    if (!onReanalyzeMelodyTab || reanalyzingMelody) return;
+    setReanalyzingMelody(true);
+    try {
+      await onReanalyzeMelodyTab();
+    } finally {
+      setReanalyzingMelody(false);
+    }
+  };
+
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = customQuery.trim();
@@ -251,9 +298,22 @@ const GuitarTabView = React.memo(function GuitarTabView({
 
   return (
     <div className="flex flex-1 flex-col">
-      {/* Main Toolbar: 3 Tab Sources + Open Songsterr + Paper Theme & Zoom */}
+      {/* Main Toolbar: 4 Tab Modes + Open Songsterr + Paper Theme & Zoom */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0d0d18] px-4 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSubMode("melody")}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+              subMode === "melody"
+                ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-300"
+                : "border-white/10 bg-white/5 text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            <Music2 className="h-3 w-3" />
+            Tab Melodi (AI)
+          </button>
+
           <button
             type="button"
             onClick={() => setSubMode("synced")}
@@ -264,7 +324,7 @@ const GuitarTabView = React.memo(function GuitarTabView({
             }`}
           >
             <Sparkles className="h-3 w-3" />
-            Synced Tab (0 ms)
+            Tab Ritmik
           </button>
 
           <button
@@ -315,29 +375,29 @@ const GuitarTabView = React.memo(function GuitarTabView({
           <div className="flex items-center rounded-lg border border-white/10 bg-[#090912] p-0.5">
             <button
               type="button"
-              onClick={() => setPaperTheme("light")}
-              className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
-                paperTheme === "light"
-                  ? "bg-white text-zinc-900"
-                  : "text-zinc-400 hover:text-white"
-              }`}
-              title="Tampilan kertas putih ala Songsterr"
-            >
-              <Sun className="h-3 w-3" />
-              <span className="hidden sm:inline">Kertas</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setPaperTheme("dark")}
               className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
                 paperTheme === "dark"
                   ? "bg-[#23243b] text-zinc-100"
                   : "text-zinc-400 hover:text-white"
               }`}
-              title="Tampilan studio gelap"
+              title="Tampilan gelap persis Songsterr"
             >
               <Moon className="h-3 w-3" />
               <span className="hidden sm:inline">Gelap</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaperTheme("light")}
+              className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
+                paperTheme === "light"
+                  ? "bg-white text-zinc-900"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+              title="Tampilan kertas putih"
+            >
+              <Sun className="h-3 w-3" />
+              <span className="hidden sm:inline">Kertas</span>
             </button>
           </div>
 
@@ -370,10 +430,89 @@ const GuitarTabView = React.memo(function GuitarTabView({
       </div>
 
       {/* Sub-mode Secondary Context Bar */}
+      {subMode === "melody" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0b0b14] px-4 py-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {melodyTab?.found && melodyTab.tracks.length > 0 ? (
+              melodyTab.tracks.map((trk, idx) => {
+                const isVocal = trk.id.includes("vocal");
+                return (
+                  <button
+                    key={trk.id}
+                    type="button"
+                    onClick={() => setSelectedMelodyTrackIdx(idx)}
+                    className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-bold transition ${
+                      selectedMelodyTrackIdx === idx
+                        ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                        : "border-white/10 bg-white/5 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    {isVocal ? (
+                      <Mic className="h-3 w-3 text-emerald-300" />
+                    ) : (
+                      <Guitar className="h-3 w-3 text-[#ff86c1]" />
+                    )}
+                    <span>{trk.name}</span>
+                  </button>
+                );
+              })
+            ) : (
+              <span className="text-zinc-400">
+                Ekstraksi otomatis not melodi tunggal (vokal &amp; lead gitar) langsung dari audio lagu
+              </span>
+            )}
+
+            {melodyTab?.found && (
+              <span
+                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                  melodyTab.usedStems
+                    ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-300"
+                    : "border-white/10 bg-white/5 text-zinc-400"
+                }`}
+              >
+                {melodyTab.usedStems ? "6-Stem AI (Jernih)" : "Audio Cepat"}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowChordsOnMelody((v) => !v)}
+              className={`rounded-lg border px-2 py-1 font-semibold transition ${
+                showChordsOnMelody
+                  ? "border-sky-400/50 bg-sky-500/15 text-sky-300"
+                  : "border-white/10 bg-white/5 text-zinc-400 hover:text-zinc-200"
+              }`}
+              title="Tampilkan atau sembunyikan label chord di atas tab melodi"
+            >
+              Chord
+            </button>
+
+            {onReanalyzeMelodyTab && (
+              <button
+                type="button"
+                onClick={handleReanalyzeMelody}
+                disabled={reanalyzingMelody || isLoadingMelodyTab}
+                className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 font-semibold text-zinc-200 transition hover:bg-white/15 disabled:opacity-50"
+                title="Ekstrak ulang melodi vokal & lead gitar dari audio"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${
+                    reanalyzingMelody || isLoadingMelodyTab ? "animate-spin" : ""
+                  }`}
+                />
+                <span>Transkripsi Ulang</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {subMode === "synced" && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0b0b14] px-4 py-1.5 text-[11px]">
           <span className="text-zinc-400">
-            Klik not pada senar untuk dengar &amp; lompat · Klik nomor bar merah untuk Loop 1 bar
+            Tab pola ritmik pengiring sinkron chord &amp; groove · Klik nomor bar untuk Loop 1 bar
           </span>
           <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#090912] p-0.5">
             {(
@@ -582,7 +721,6 @@ const GuitarTabView = React.memo(function GuitarTabView({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {/* GP Audio Sync Offset */}
                 <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#090912] px-2 py-0.5 font-mono text-[10px]">
                   <span className="text-zinc-500">Sync:</span>
                   <button
@@ -664,6 +802,54 @@ const GuitarTabView = React.memo(function GuitarTabView({
       )}
 
       {/* Main Content Area */}
+      {subMode === "melody" && (
+        <>
+          {isLoadingMelodyTab || reanalyzingMelody ? (
+            <div className="flex h-72 flex-col items-center justify-center gap-2 text-xs text-zinc-400">
+              <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
+              <span>Mengekstrak melodi vokal &amp; lead gitar dari audio...</span>
+            </div>
+          ) : activeMelodyTrack ? (
+            <SongsterrTabSheet
+              track={activeMelodyTrack}
+              getCurrentTime={getCurrentTime}
+              isPlaying={isPlaying}
+              autoScroll={autoScroll}
+              paperTheme={paperTheme}
+              zoom={sheetZoom}
+              showChords={showChordsOnMelody}
+              loopStart={loopStart}
+              loopEnd={loopEnd}
+              loopEnabled={loopEnabled}
+              onSeek={onSeek}
+              onPreviewNotes={onPreviewTabNotes}
+              onLoopMeasure={onLoopMeasure}
+            />
+          ) : (
+            <div className="flex h-72 flex-col items-center justify-center gap-3 px-4 text-center">
+              <Music2 className="h-9 w-9 text-zinc-600" />
+              <div>
+                <p className="text-sm font-bold text-zinc-200">
+                  Tab Melodi AI siap dibuat untuk lagu ini
+                </p>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Klik tombol di bawah untuk mengekstrak not melodi vokal &amp; lead gitar dari audio.
+                </p>
+              </div>
+              {onReanalyzeMelodyTab && (
+                <button
+                  type="button"
+                  onClick={handleReanalyzeMelody}
+                  className="rounded-xl border border-emerald-400/50 bg-emerald-500/20 px-4 py-2 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30"
+                >
+                  Ekstrak Tab Melodi Sekarang
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
       {subMode === "synced" && (
         <SongsterrTabSheet
           track={syncedTrack}
@@ -746,16 +932,16 @@ const GuitarTabView = React.memo(function GuitarTabView({
                 <p className="mt-1 text-xs text-zinc-400">
                   Cari manual di kotak atas, klik <strong>Buka di Songsterr</strong>,
                   import file <strong>.gp5</strong>, atau pakai{" "}
-                  <strong>Synced Tab (0 ms)</strong>.
+                  <strong>Tab Melodi (AI)</strong>.
                 </p>
               </div>
               <div className="flex flex-wrap justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSubMode("synced")}
-                  className="rounded-xl border border-[#38bdf8]/45 bg-[#38bdf8]/15 px-4 py-2 text-xs font-bold text-[#7dd3fc] hover:bg-[#38bdf8]/25"
+                  onClick={() => setSubMode("melody")}
+                  className="rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
                 >
-                  Synced Tab (0 ms)
+                  Tab Melodi (AI)
                 </button>
                 <a
                   href={songsterrUrl}

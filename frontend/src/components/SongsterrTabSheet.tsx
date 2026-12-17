@@ -11,6 +11,7 @@ interface SongsterrTabSheetProps {
   paperTheme: "light" | "dark";
   zoom: number;
   timeOffsetSec?: number;
+  showChords?: boolean;
   loopStart: number | null;
   loopEnd: number | null;
   loopEnabled: boolean;
@@ -56,28 +57,28 @@ const LIGHT_PALETTE: Palette = {
   chordText: "#0369a1",
   pmColor: "#475569",
   techColor: "#0284c7",
-  activeMeasureWash: "rgba(14, 165, 233, 0.08)",
-  playheadBoxFill: "rgba(14, 165, 233, 0.22)",
-  playheadLine: "#0284c7",
+  activeMeasureWash: "rgba(34, 197, 94, 0.07)",
+  playheadBoxFill: "rgba(34, 197, 94, 0.16)",
+  playheadLine: "#16a34a",
   loopHighlight: "#10b981",
 };
 
 const DARK_PALETTE: Palette = {
-  paperBg: "#11121d",
-  ink: "#f4f4f5",
-  mutedInk: "#71718a",
-  staffLine: "#363854",
-  barLine: "#6e7291",
-  measureNum: "#fb7185",
-  sectionText: "#fde047",
-  sectionBg: "#1b1d30",
-  sectionBorder: "#3f4363",
-  chordText: "#38bdf8",
+  paperBg: "#1a1b1f",
+  ink: "#f3f4f6",
+  mutedInk: "#8b909a",
+  staffLine: "#3b3e46",
+  barLine: "#525660",
+  measureNum: "#9095a0",
+  sectionText: "#f3f4f6",
+  sectionBg: "#25272e",
+  sectionBorder: "#3f434e",
+  chordText: "#60a5fa",
   pmColor: "#94a3b8",
-  techColor: "#7dd3fc",
-  activeMeasureWash: "rgba(56, 189, 248, 0.09)",
-  playheadBoxFill: "rgba(56, 189, 248, 0.24)",
-  playheadLine: "#38bdf8",
+  techColor: "#d4d7de",
+  activeMeasureWash: "rgba(34, 197, 94, 0.06)",
+  playheadBoxFill: "rgba(34, 197, 94, 0.14)",
+  playheadLine: "#22c55e",
   loopHighlight: "#34d399",
 };
 
@@ -89,6 +90,9 @@ interface ComputedBeatPos {
 
 interface ComputedMeasureLayout {
   measure: TabMeasure;
+  measureIdx: number;
+  isEmptyRest: boolean;
+  nextMeasureFirstBeat: TabBeat | null;
   x: number;
   w: number;
   beats: ComputedBeatPos[];
@@ -97,8 +101,6 @@ interface ComputedMeasureLayout {
 interface ComputedSystem {
   systemIdx: number;
   measures: ComputedMeasureLayout[];
-  measureStartIdx: number;
-  measureEndIdx: number;
 }
 
 function formatBendLabel(semitones: number): string {
@@ -113,45 +115,69 @@ function formatNoteText(note: TabNote): string {
   if (note.fret === "x") return "×";
   const base = String(note.fret);
   if (note.harmonic) return `<${base}>`;
-  if (note.ghost) return `(${base})`;
+  if (note.tie || note.ghost) return `(${base})`;
   return base;
 }
 
-function computeMeasureWeight(m: TabMeasure): number {
-  const beatCount = Math.max(1, m.beats.length);
-  return Math.max(4, Math.min(18, beatCount));
+function isEmptyRestMeasure(m: TabMeasure): boolean {
+  if (m.isEmptyRest) return true;
+  if (m.beats.length === 1 && m.beats[0].rest && m.beats[0].notes.length === 0) {
+    return true;
+  }
+  return false;
+}
+
+function computeMeasureVisualWeight(m: TabMeasure): number {
+  if (isEmptyRestMeasure(m)) {
+    return m.timeSignature ? 2.1 : 1.35;
+  }
+  const tsBonus = m.timeSignature ? 0.8 : 0;
+  return tsBonus + Math.max(3.6, Math.min(14, m.beats.length * 1.15));
 }
 
 function buildSystemLayouts(
   measures: TabMeasure[],
   contentWidth: number,
-  barsPerRow: number,
   leftMarginW: number
 ): ComputedSystem[] {
   const usableW = Math.max(260, contentWidth - leftMarginW - 10);
+  const rowCapacity =
+    contentWidth < 560 ? 10 : contentWidth < 900 ? 18 : 26;
   const systems: ComputedSystem[] = [];
 
-  for (let i = 0; i < measures.length; i += barsPerRow) {
-    const slice = measures.slice(i, i + barsPerRow);
-    const weights = slice.map(computeMeasureWeight);
-    const sumW = weights.reduce((acc, v) => acc + v, 0);
-    // Keep partial final rows from over-stretching absurdly wide
-    const fillFactor = slice.length < barsPerRow ? slice.length / barsPerRow : 1;
-    const rowWidth = Math.max(
-      usableW * Math.min(1, fillFactor + 0.14),
-      Math.min(usableW, slice.length * 190)
-    );
+  let i = 0;
+  while (i < measures.length) {
+    const rowItems: { m: TabMeasure; mIdx: number; weight: number }[] = [];
+    let sumW = 0;
+
+    while (i < measures.length) {
+      const m = measures[i];
+      const w = computeMeasureVisualWeight(m);
+      if (rowItems.length > 0 && (sumW + w > rowCapacity || rowItems.length >= 10)) {
+        break;
+      }
+      rowItems.push({ m, mIdx: i, weight: w });
+      sumW += w;
+      i++;
+    }
+
+    const rowWidth =
+      sumW >= rowCapacity * 0.72 || i < measures.length
+        ? usableW
+        : Math.min(usableW, Math.max(usableW * 0.42, (sumW / rowCapacity) * usableW));
 
     let cursorX = leftMarginW;
-    const layouts: ComputedMeasureLayout[] = slice.map((m, localIdx) => {
-      const mw = (weights[localIdx] / sumW) * rowWidth;
+    const layouts: ComputedMeasureLayout[] = rowItems.map((item) => {
+      const { m, mIdx, weight } = item;
+      const mw = (weight / Math.max(0.1, sumW)) * rowWidth;
       const mx = cursorX;
       cursorX += mw;
 
+      const emptyRest = isEmptyRestMeasure(m);
       const padLeft =
-        (m.repeatStart ? 10 : 0) + (m.timeSignature ? 18 : 0) + 12;
-      const padRight = (m.repeatEnd ? 10 : 0) + 10;
-      const innerW = Math.max(20, mw - padLeft - padRight);
+        (m.repeatStart ? 10 : 0) + (m.timeSignature ? 22 : 0) + (emptyRest ? 4 : 10);
+      const padRight = (m.repeatEnd ? 10 : 0) + (emptyRest ? 4 : 10);
+      const innerW = Math.max(14, mw - padLeft - padRight);
       const bCount = Math.max(1, m.beats.length);
       const slotW = innerW / bCount;
 
@@ -161,8 +187,15 @@ function buildSystemLayouts(
         slotW,
       }));
 
+      const nextMeasure = mIdx + 1 < measures.length ? measures[mIdx + 1] : null;
+      const nextMeasureFirstBeat =
+        nextMeasure && nextMeasure.beats.length > 0 ? nextMeasure.beats[0] : null;
+
       return {
         measure: m,
+        measureIdx: mIdx,
+        isEmptyRest: emptyRest,
+        nextMeasureFirstBeat,
         x: mx,
         w: mw,
         beats: beatPositions,
@@ -172,8 +205,6 @@ function buildSystemLayouts(
     systems.push({
       systemIdx: systems.length,
       measures: layouts,
-      measureStartIdx: i,
-      measureEndIdx: i + slice.length - 1,
     });
   }
 
@@ -185,12 +216,10 @@ interface TabSystemSvgProps {
   isFirstSystem: boolean;
   totalMeasures: number;
   strings: string[];
-  tuningMidi: number[];
-  capo: number;
   palette: Palette;
   width: number;
   leftMarginW: number;
-  isDark: boolean;
+  showChords: boolean;
   loopStart: number | null;
   loopEnd: number | null;
   loopEnabled: boolean;
@@ -208,11 +237,10 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
   isFirstSystem,
   totalMeasures,
   strings,
-  tuningMidi,
-  capo,
   palette,
   width,
   leftMarginW,
+  showChords,
   loopStart,
   loopEnd,
   loopEnabled,
@@ -225,14 +253,14 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
   containerRefCallback,
 }: TabSystemSvgProps) {
   const numStrings = Math.max(4, strings.length);
-  const lineGap = 14;
-  const topBandH = 42;
+  const lineGap = 13;
+  const topBandH = 38;
   const staffHeight = (numStrings - 1) * lineGap;
   const staffTop = topBandH;
   const staffBottom = staffTop + staffHeight;
-  const stemTopY = staffBottom + 11;
-  const stemBottomY = stemTopY + 18;
-  const totalHeight = stemBottomY + 16;
+  const stemTopY = staffBottom + 10;
+  const stemBottomY = stemTopY + 17;
+  const totalHeight = stemBottomY + 14;
 
   const firstM = system.measures[0];
   const lastM = system.measures[system.measures.length - 1];
@@ -301,7 +329,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
         viewBox={`0 0 ${width} ${totalHeight}`}
         className="block overflow-visible"
       >
-        {/* Crisp Paper Surface */}
+        {/* Sheet Row Background */}
         <rect
           x={0}
           y={0}
@@ -311,7 +339,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
           fill={palette.paperBg}
         />
 
-        {/* Active Measure Wash + Playhead Box + Cursor Line (updated smoothly via DOM refs!) */}
+        {/* Active Measure Wash */}
         {activeMeasurePlayheadRef && (
           <rect
             ref={activeMeasurePlayheadRef}
@@ -324,58 +352,47 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
             pointerEvents="none"
           />
         )}
-        {playheadBoxRef && (
-          <rect
-            ref={playheadBoxRef}
-            x={-9999}
-            y={staffTop - 6}
-            width={18}
-            height={staffHeight + 12}
-            rx={3}
-            fill={palette.playheadBoxFill}
-            pointerEvents="none"
-          />
-        )}
 
-        {/* Left Margin: Vertical TAB clef + String tuning labels */}
+        {/* Left Margin: Vertical Tuning Letters (Songsterr E B G D A E column) */}
         <rect
           x={leftMarginW}
           y={staffTop}
-          width={1.5}
+          width={1.4}
           height={staffHeight}
           fill={palette.barLine}
         />
-        {["T", "A", "B"].map((letter, idx) => (
-          <text
-            key={letter}
-            x={isFirstSystem ? 22 : 17}
-            y={staffTop + staffHeight * (0.24 + idx * 0.28)}
-            textAnchor="middle"
-            dominantBaseline="central"
-            fill={palette.mutedInk}
-            fontSize={Math.max(10, Math.round(staffHeight * 0.21))}
-            fontWeight={800}
-            fontFamily="ui-sans-serif, system-ui, sans-serif"
-          >
-            {letter}
-          </text>
-        ))}
-        {strings.map((sLabel, sIdx) => (
-          <text
-            key={`tun-${sIdx}`}
-            x={leftMarginW - 6}
-            y={staffTop + sIdx * lineGap}
-            textAnchor="end"
-            dominantBaseline="central"
-            fill={palette.mutedInk}
-            fontSize={9}
-            fontWeight={700}
-            fontFamily="ui-monospace, SFMono-Regular, monospace"
-            opacity={isFirstSystem ? 0.95 : 0.45}
-          >
-            {sLabel}
-          </text>
-        ))}
+        {isFirstSystem
+          ? strings.map((sLabel, sIdx) => (
+              <text
+                key={`tun-${sIdx}`}
+                x={leftMarginW - 11}
+                y={staffTop + sIdx * lineGap}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill={palette.mutedInk}
+                fontSize={9.5}
+                fontWeight={700}
+                fontFamily="ui-monospace, SFMono-Regular, monospace"
+              >
+                {sLabel}
+              </text>
+            ))
+          : ["T", "A", "B"].map((letter, idx) => (
+              <text
+                key={letter}
+                x={leftMarginW - 11}
+                y={staffTop + staffHeight * (0.24 + idx * 0.28)}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fill={palette.mutedInk}
+                fontSize={9.5}
+                fontWeight={800}
+                fontFamily="ui-sans-serif, system-ui, sans-serif"
+                opacity={0.5}
+              >
+                {letter}
+              </text>
+            ))}
 
         {/* Continuous Horizontal String Lines Across System */}
         {Array.from({ length: numStrings }).map((_, sIdx) => {
@@ -388,7 +405,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
               x2={systemEndX}
               y2={y}
               stroke={palette.staffLine}
-              strokeWidth={1 + sIdx * 0.08}
+              strokeWidth={1 + sIdx * 0.06}
             />
           );
         })}
@@ -405,10 +422,10 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
               <rect
                 key={`loop-${ml.measure.number}`}
                 x={ml.x}
-                y={staffTop - 8}
+                y={staffTop - 7}
                 width={ml.w}
-                height={3}
-                rx={1.5}
+                height={2.5}
+                rx={1.2}
                 fill={palette.loopHighlight}
               />
             );
@@ -422,7 +439,6 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
 
           return (
             <g key={`meta-${m.number}`}>
-              {/* Right vertical barline */}
               {isFinalBar && !m.repeatEnd ? (
                 <>
                   <line
@@ -431,7 +447,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                     x2={rightX - 4}
                     y2={staffBottom}
                     stroke={palette.barLine}
-                    strokeWidth={1.2}
+                    strokeWidth={1.1}
                   />
                   <line
                     x1={rightX}
@@ -439,7 +455,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                     x2={rightX}
                     y2={staffBottom}
                     stroke={palette.barLine}
-                    strokeWidth={3.2}
+                    strokeWidth={3}
                   />
                 </>
               ) : (
@@ -449,7 +465,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                   x2={rightX}
                   y2={staffBottom}
                   stroke={palette.barLine}
-                  strokeWidth={m.repeatEnd ? 2.4 : 1.2}
+                  strokeWidth={m.repeatEnd ? 2.2 : 1.1}
                 />
               )}
 
@@ -467,13 +483,13 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                   <circle
                     cx={ml.x + 7}
                     cy={staffTop + staffHeight * 0.35}
-                    r={2.2}
+                    r={2.1}
                     fill={palette.ink}
                   />
                   <circle
                     cx={ml.x + 7}
                     cy={staffTop + staffHeight * 0.65}
-                    r={2.2}
+                    r={2.1}
                     fill={palette.ink}
                   />
                 </g>
@@ -488,18 +504,18 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                     x2={rightX - 3.5}
                     y2={staffBottom}
                     stroke={palette.barLine}
-                    strokeWidth={1.2}
+                    strokeWidth={1.1}
                   />
                   <circle
                     cx={rightX - 7.5}
                     cy={staffTop + staffHeight * 0.35}
-                    r={2.2}
+                    r={2.1}
                     fill={palette.ink}
                   />
                   <circle
                     cx={rightX - 7.5}
                     cy={staffTop + staffHeight * 0.65}
-                    r={2.2}
+                    r={2.1}
                     fill={palette.ink}
                   />
                 </g>
@@ -508,11 +524,11 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
               {/* Time Signature */}
               {m.timeSignature && (
                 <g
-                  transform={`translate(${ml.x + (m.repeatStart ? 18 : 10)}, ${staffTop})`}
+                  transform={`translate(${ml.x + (m.repeatStart ? 18 : 11)}, ${staffTop})`}
                 >
                   <text
                     x={0}
-                    y={staffHeight * 0.3}
+                    y={staffHeight * 0.28}
                     textAnchor="middle"
                     dominantBaseline="central"
                     fill={palette.ink}
@@ -524,7 +540,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                   </text>
                   <text
                     x={0}
-                    y={staffHeight * 0.72}
+                    y={staffHeight * 0.74}
                     textAnchor="middle"
                     dominantBaseline="central"
                     fill={palette.ink}
@@ -537,44 +553,44 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                 </g>
               )}
 
-              {/* Clickable Measure Number (Songsterr coral/crimson style) -> Loops measure */}
+              {/* Clickable Measure Number -> 1-Click Bar Loop */}
               <g
                 onClick={() => onMeasureLoopClick?.(m)}
                 style={{ cursor: onMeasureLoopClick ? "pointer" : "default" }}
               >
                 <title>{`Bar ${m.number} — Klik untuk Loop bar ini`}</title>
                 <text
-                  x={ml.x + (mIdx === 0 ? 4 : 6)}
-                  y={staffTop - 10}
+                  x={ml.x + (mIdx === 0 ? 3 : 5)}
+                  y={staffTop - 9}
                   fill={palette.measureNum}
-                  fontSize={10}
-                  fontWeight={800}
+                  fontSize={9.5}
+                  fontWeight={700}
                   fontFamily="ui-monospace, SFMono-Regular, monospace"
                 >
                   {m.number}
                 </text>
               </g>
 
-              {/* Section Marker Badge */}
-              {m.marker && (
-                <g transform={`translate(${ml.x + 26}, ${staffTop - 22})`}>
+              {/* Section Marker */}
+              {m.marker && !ml.isEmptyRest && (
+                <g transform={`translate(${ml.x + 24}, ${staffTop - 21})`}>
                   <rect
                     x={0}
                     y={0}
-                    width={Math.min(120, Math.max(42, m.marker.length * 6.8 + 12))}
-                    height={15}
+                    width={Math.min(110, Math.max(40, m.marker.length * 6.4 + 10))}
+                    height={14}
                     rx={3}
                     fill={palette.sectionBg}
                     stroke={palette.sectionBorder}
-                    strokeWidth={0.9}
+                    strokeWidth={0.8}
                   />
                   <text
-                    x={6}
-                    y={8}
+                    x={5}
+                    y={7.5}
                     dominantBaseline="central"
                     fill={palette.sectionText}
-                    fontSize={9.5}
-                    fontWeight={800}
+                    fontSize={9}
+                    fontWeight={700}
                     fontFamily="ui-sans-serif, system-ui, sans-serif"
                   >
                     {m.marker}
@@ -585,14 +601,14 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
               {/* Tempo Mark */}
               {m.tempo && (
                 <text
-                  x={ml.x + (m.marker ? 105 : 26)}
-                  y={staffTop - 11}
-                  fill={palette.mutedInk}
-                  fontSize={10}
+                  x={ml.x + 24}
+                  y={staffTop - 10}
+                  fill={palette.ink}
+                  fontSize={10.5}
                   fontWeight={700}
                   fontFamily="ui-sans-serif, system-ui, sans-serif"
                 >
-                  ♩= {m.tempo}
+                  ♩ = {m.tempo}
                 </text>
               )}
             </g>
@@ -604,7 +620,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
           <g key={`pm-${i}`}>
             <text
               x={sp.x1}
-              y={staffTop - 26}
+              y={staffTop - 24}
               fill={palette.pmColor}
               fontSize={9}
               fontWeight={800}
@@ -615,9 +631,9 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
             {sp.x2 - sp.x1 > 26 && (
               <line
                 x1={sp.x1 + 22}
-                y1={staffTop - 29}
+                y1={staffTop - 27}
                 x2={sp.x2}
-                y2={staffTop - 29}
+                y2={staffTop - 27}
                 stroke={palette.pmColor}
                 strokeWidth={1.1}
                 strokeDasharray="3 3"
@@ -629,22 +645,21 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
         {/* Rhythm Connecting Beams for Consecutive 8th / 16th Notes */}
         {beamRuns.map((run, rIdx) => {
           if (run.beats.length < 2) {
-            // Single isolated 8th/16th flag
             const bp = run.beats[0];
             return (
               <g key={`flag-${rIdx}`} pointerEvents="none">
                 <path
-                  d={`M ${bp.x} ${stemBottomY} Q ${bp.x + 6} ${stemBottomY - 4} ${bp.x + 7} ${stemBottomY - 9}`}
+                  d={`M ${bp.x} ${stemBottomY} Q ${bp.x + 5.5} ${stemBottomY - 4} ${bp.x + 6.5} ${stemBottomY - 8.5}`}
                   fill="none"
-                  stroke={palette.ink}
-                  strokeWidth={1.8}
+                  stroke={palette.mutedInk}
+                  strokeWidth={1.5}
                 />
                 {bp.beat.duration >= 16 && (
                   <path
-                    d={`M ${bp.x} ${stemBottomY - 4.5} Q ${bp.x + 6} ${stemBottomY - 8.5} ${bp.x + 7} ${stemBottomY - 13.5}`}
+                    d={`M ${bp.x} ${stemBottomY - 4.5} Q ${bp.x + 5.5} ${stemBottomY - 8.5} ${bp.x + 6.5} ${stemBottomY - 13}`}
                     fill="none"
-                    stroke={palette.ink}
-                    strokeWidth={1.8}
+                    stroke={palette.mutedInk}
+                    strokeWidth={1.5}
                   />
                 )}
               </g>
@@ -659,8 +674,8 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                 y1={stemBottomY}
                 x2={xLast}
                 y2={stemBottomY}
-                stroke={palette.ink}
-                strokeWidth={2.8}
+                stroke={palette.mutedInk}
+                strokeWidth={2.5}
               />
               {run.hasSixteenth &&
                 run.beats.map((bp, bIdx) => {
@@ -675,11 +690,11 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                       <line
                         key={`b16-${bIdx}`}
                         x1={bp.x}
-                        y1={stemBottomY - 4.5}
+                        y1={stemBottomY - 4.2}
                         x2={segEnd}
-                        y2={stemBottomY - 4.5}
-                        stroke={palette.ink}
-                        strokeWidth={2.4}
+                        y2={stemBottomY - 4.2}
+                        stroke={palette.mutedInk}
+                        strokeWidth={2.2}
                       />
                     );
                   }
@@ -689,12 +704,13 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
           );
         })}
 
-        {/* Individual Beats: Click Zones, Chords, Fret Cutout Digits, Techniques & Stems */}
+        {/* Individual Beats: Click Zones, Chords, Fret Cutout Digits, Ties & Techniques */}
         {system.measures.map((ml) =>
           ml.beats.map((bp, bIdx) => {
             const bt = bp.beat;
             const prevBp = bIdx > 0 ? ml.beats[bIdx - 1] : null;
             const nextBp = bIdx < ml.beats.length - 1 ? ml.beats[bIdx + 1] : null;
+            const showInlineRestGlyph = bt.rest && !ml.isEmptyRest;
 
             return (
               <g
@@ -707,18 +723,18 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                   x={bp.x - bp.slotW / 2}
                   y={staffTop - 16}
                   width={bp.slotW}
-                  height={staffHeight + 48}
+                  height={staffHeight + 44}
                   fill="transparent"
                 />
 
-                {/* Chord Label Above Staff */}
-                {bt.chord && (
+                {/* Optional Chord Label Above Staff */}
+                {showChords && bt.chord && (
                   <text
                     x={bp.x}
-                    y={staffTop - 25}
+                    y={staffTop - 23}
                     textAnchor="middle"
                     fill={palette.chordText}
-                    fontSize={11}
+                    fontSize={10.5}
                     fontWeight={800}
                     fontFamily="ui-sans-serif, system-ui, sans-serif"
                   >
@@ -726,11 +742,11 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                   </text>
                 )}
 
-                {/* Vibrato Squiggle Above Top String */}
+                {/* Vibrato Squiggle */}
                 {bt.notes.some((n) => n.vibrato) && (
                   <text
                     x={bp.x}
-                    y={staffTop - 9}
+                    y={staffTop - 8}
                     textAnchor="middle"
                     fill={palette.techColor}
                     fontSize={12}
@@ -740,19 +756,22 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                   </text>
                 )}
 
-                {/* Rest Symbol or Vertical Rhythm Stem */}
+                {/* Rest Symbol (hidden on completely empty rest bars) or Rhythm Stem */}
                 {bt.rest ? (
-                  <text
-                    x={bp.x}
-                    y={staffTop + staffHeight * 0.5}
-                    textAnchor="middle"
-                    dominantBaseline="central"
-                    fill={palette.mutedInk}
-                    fontSize={14}
-                    fontWeight={700}
-                  >
-                    {bt.duration <= 2 ? "▬" : "𝄽"}
-                  </text>
+                  showInlineRestGlyph ? (
+                    <text
+                      x={bp.x}
+                      y={staffTop + staffHeight * 0.5}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={palette.mutedInk}
+                      fontSize={12}
+                      fontWeight={700}
+                      opacity={0.75}
+                    >
+                      {bt.duration <= 2 ? "▬" : "𝄽"}
+                    </text>
+                  ) : null
                 ) : (
                   bt.duration >= 2 && (
                     <g pointerEvents="none">
@@ -761,23 +780,23 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                         y1={bt.duration === 2 ? stemTopY + 7 : stemTopY}
                         x2={bp.x}
                         y2={stemBottomY}
-                        stroke={palette.ink}
-                        strokeWidth={1.3}
+                        stroke={palette.mutedInk}
+                        strokeWidth={1.25}
                       />
                       {bt.dotted && (
                         <circle
-                          cx={bp.x + 5}
+                          cx={bp.x + 4.5}
                           cy={stemBottomY - 2}
-                          r={1.7}
-                          fill={palette.ink}
+                          r={1.6}
+                          fill={palette.mutedInk}
                         />
                       )}
                       {bt.strum && (
                         <text
-                          x={bp.x + 7}
+                          x={bp.x + 6}
                           y={stemTopY + 8}
                           fill={palette.mutedInk}
-                          fontSize={9}
+                          fontSize={8.5}
                           fontWeight={700}
                         >
                           {bt.strum === "down" ? "↓" : "↑"}
@@ -787,13 +806,13 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                   )
                 )}
 
-                {/* Notes on Strings (Solid Background Cutout + Bold Fret Text + Techniques) */}
+                {/* Notes on Strings */}
                 {!bt.rest &&
                   bt.notes.map((n, nIdx) => {
                     if (n.string < 0 || n.string >= numStrings) return null;
                     const y = staffTop + n.string * lineGap;
                     const label = formatNoteText(n);
-                    const boxW = Math.max(10, label.length * 7 + 4);
+                    const boxW = Math.max(10, label.length * 6.8 + 4);
                     const boxH = 12;
 
                     const hammerTarget =
@@ -806,9 +825,17 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                       typeof n.fret === "number" &&
                       hammerTarget.fret < n.fret;
 
+                    const isLastBeatWithOutgoingTie =
+                      bIdx === ml.beats.length - 1 &&
+                      Boolean(
+                        ml.nextMeasureFirstBeat?.notes.some(
+                          (nn) => nn.tie && nn.string === n.string
+                        )
+                      );
+
                     return (
                       <g key={`n-${nIdx}`}>
-                        {/* Paper cutout rect so staff line cleanly breaks around fret digit */}
+                        {/* Paper cutout rect behind fret text */}
                         <rect
                           x={bp.x - boxW / 2}
                           y={y - boxH / 2}
@@ -822,9 +849,10 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                           y={y}
                           textAnchor="middle"
                           dominantBaseline="central"
-                          fill={n.tie ? palette.mutedInk : palette.ink}
+                          fill={palette.ink}
+                          opacity={n.tie ? 0.85 : 1}
                           fontSize={11.5}
-                          fontWeight={n.tie ? 600 : 800}
+                          fontWeight={n.tie ? 700 : 800}
                           fontFamily="ui-sans-serif, system-ui, sans-serif"
                         >
                           {label}
@@ -838,7 +866,7 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                             x2={bp.x + boxW / 2 + 7}
                             y2={n.slide === "up" ? y - 4 : y + 4}
                             stroke={palette.techColor}
-                            strokeWidth={1.4}
+                            strokeWidth={1.3}
                           />
                         )}
 
@@ -873,10 +901,10 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                         {n.hammer && nextBp && (
                           <g pointerEvents="none">
                             <path
-                              d={`M ${bp.x + 3} ${y - 5} Q ${(bp.x + nextBp.x) / 2} ${y - 13} ${nextBp.x - 3} ${y - 5}`}
+                              d={`M ${bp.x + 3} ${y - 5} Q ${(bp.x + nextBp.x) / 2} ${y - 12} ${nextBp.x - 3} ${y - 5}`}
                               fill="none"
                               stroke={palette.techColor}
-                              strokeWidth={1.2}
+                              strokeWidth={1.15}
                             />
                             <text
                               x={(bp.x + nextBp.x) / 2}
@@ -891,13 +919,35 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
                           </g>
                         )}
 
-                        {/* Tie Arc From Previous Beat */}
+                        {/* Same-Measure Tie Arc From Previous Beat */}
                         {n.tie && prevBp && (
                           <path
-                            d={`M ${prevBp.x + 3} ${y + 5} Q ${(prevBp.x + bp.x) / 2} ${y + 11} ${bp.x - 3} ${y + 5}`}
+                            d={`M ${prevBp.x + 5} ${y + 5} Q ${(prevBp.x + bp.x) / 2} ${y + 12} ${bp.x - 5} ${y + 5}`}
                             fill="none"
                             stroke={palette.mutedInk}
-                            strokeWidth={1.1}
+                            strokeWidth={1.15}
+                            pointerEvents="none"
+                          />
+                        )}
+
+                        {/* Cross-Barline Incoming Tie Arc */}
+                        {n.tie && bIdx === 0 && ml.measureIdx > 0 && (
+                          <path
+                            d={`M ${ml.x - 8} ${y + 6} Q ${(ml.x - 8 + bp.x - 5) / 2} ${y + 13} ${bp.x - 5} ${y + 5}`}
+                            fill="none"
+                            stroke={palette.mutedInk}
+                            strokeWidth={1.15}
+                            pointerEvents="none"
+                          />
+                        )}
+
+                        {/* Cross-Barline Outgoing Tie Arc */}
+                        {isLastBeatWithOutgoingTie && (
+                          <path
+                            d={`M ${bp.x + 5} ${y + 5} Q ${(bp.x + 5 + ml.x + ml.w + 4) / 2} ${y + 13} ${ml.x + ml.w + 4} ${y + 6}`}
+                            fill="none"
+                            stroke={palette.mutedInk}
+                            strokeWidth={1.15}
                             pointerEvents="none"
                           />
                         )}
@@ -909,16 +959,31 @@ const TabSystemSvg = React.memo(function TabSystemSvg({
           })
         )}
 
-        {/* Crisp Playhead Vertical Cursor Line (always above notes) */}
+        {/* Songsterr Green Rounded Pill Playhead + Inner Cursor Line */}
         {playheadLineRef && (
           <line
             ref={playheadLineRef}
             x1={-9999}
-            y1={staffTop - 6}
+            y1={staffTop - 5}
             x2={-9999}
             y2={stemBottomY + 4}
             stroke={palette.playheadLine}
-            strokeWidth={2}
+            strokeWidth={1.5}
+            opacity={0.45}
+            pointerEvents="none"
+          />
+        )}
+        {playheadBoxRef && (
+          <rect
+            ref={playheadBoxRef}
+            x={-9999}
+            y={staffTop - 6}
+            width={18}
+            height={staffHeight + 12}
+            rx={6}
+            fill={palette.playheadBoxFill}
+            stroke={palette.playheadLine}
+            strokeWidth={1.8}
             pointerEvents="none"
           />
         )}
@@ -934,6 +999,7 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
   paperTheme,
   zoom,
   timeOffsetSec = 0,
+  showChords = true,
   loopStart,
   loopEnd,
   loopEnabled,
@@ -952,15 +1018,14 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
   const lastScrolledSysRef = useRef(-1);
 
   const palette = paperTheme === "light" ? LIGHT_PALETTE : DARK_PALETTE;
-  const isDark = paperTheme === "dark";
-  const leftMarginW = 46;
+  const leftMarginW = 36;
 
-  // Observe sheet viewport width dynamically for responsive 2 / 3 / 4 bars per row
+  // Observe sheet viewport width dynamically for responsive Songsterr measure packing
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const updateWidth = () => {
-      const nextW = Math.max(320, el.clientWidth - 24);
+      const nextW = Math.max(320, el.clientWidth - 20);
       setContainerWidth(nextW);
     };
     updateWidth();
@@ -969,48 +1034,42 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
     return () => ro.disconnect();
   }, []);
 
-  const barsPerRow = useMemo(() => {
-    const effectiveW = containerWidth / Math.max(0.75, zoom);
-    if (effectiveW < 540) return 2;
-    if (effectiveW < 880) return 3;
-    return 4;
-  }, [containerWidth, zoom]);
-
   const svgBaseWidth = useMemo(
     () => Math.max(320, Math.round(containerWidth / Math.max(0.75, zoom))),
     [containerWidth, zoom]
   );
 
   const systems = useMemo(
-    () =>
-      buildSystemLayouts(
-        track.measures,
-        svgBaseWidth,
-        barsPerRow,
-        leftMarginW
-      ),
-    [track.measures, svgBaseWidth, barsPerRow]
+    () => buildSystemLayouts(track.measures, svgBaseWidth, leftMarginW),
+    [track.measures, svgBaseWidth]
   );
 
-  // Measure-index lookup for O(log N) binary search in 60fps RAF loop
-  const measureTimeline = useMemo(() => {
-    return track.measures.map((m, idx) => ({
-      idx,
-      systemIdx: Math.floor(idx / barsPerRow),
-      startSec: m.startSec,
-      endSec: m.endSec,
-    }));
-  }, [track.measures, barsPerRow]);
+  // Measure-index lookup for O(log N) binary search in 60fps RAF loop (exact dynamic systemIdx!)
+  const { measureTimeline, measureLayoutLookup } = useMemo(() => {
+    const timeline: {
+      idx: number;
+      systemIdx: number;
+      startSec: number;
+      endSec: number;
+    }[] = [];
+    const lookup = new Map<
+      number,
+      { sysIdx: number; layout: ComputedMeasureLayout }
+    >();
 
-  // Precompute measure -> system layout lookup
-  const measureLayoutLookup = useMemo(() => {
-    const map = new Map<number, { sysIdx: number; layout: ComputedMeasureLayout }>();
     systems.forEach((sys) => {
-      sys.measures.forEach((ml, i) => {
-        map.set(sys.measureStartIdx + i, { sysIdx: sys.systemIdx, layout: ml });
+      sys.measures.forEach((ml) => {
+        timeline.push({
+          idx: ml.measureIdx,
+          systemIdx: sys.systemIdx,
+          startSec: ml.measure.startSec,
+          endSec: ml.measure.endSec,
+        });
+        lookup.set(ml.measureIdx, { sysIdx: sys.systemIdx, layout: ml });
       });
     });
-    return map;
+
+    return { measureTimeline: timeline, measureLayoutLookup: lookup };
   }, [systems]);
 
   // 60fps Playhead Animation Loop — updates SVG playhead DOM attributes directly!
@@ -1021,7 +1080,6 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
     const tick = () => {
       const tabTime = Math.max(0, getCurrentTime() - timeOffsetSec);
 
-      // Binary search active measure index
       let lo = 0;
       let hi = measureTimeline.length - 1;
       let mIdx = 0;
@@ -1042,13 +1100,11 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
       const entry = measureLayoutLookup.get(mIdx);
       if (entry && entry.sysIdx === sysIdx) {
         const ml = entry.layout;
-        // Update active measure background wash
         if (activeMeasurePlayheadRef.current) {
           activeMeasurePlayheadRef.current.setAttribute("x", String(ml.x));
           activeMeasurePlayheadRef.current.setAttribute("width", String(ml.w));
         }
 
-        // Binary search active beat inside this measure
         const beats = ml.beats;
         if (beats.length > 0) {
           let bLo = 0;
@@ -1073,9 +1129,9 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
           const targetNextX = nextBp ? nextBp.x : bp.x + bp.slotW;
           const cursorX = bp.x + frac * (targetNextX - bp.x);
 
-          const boxW = Math.max(14, Math.min(26, bp.slotW * 0.78));
+          const boxW = Math.max(13, Math.min(22, bp.slotW * 0.8));
           if (playheadBoxRef.current) {
-            playheadBoxRef.current.setAttribute("x", String(bp.x - boxW / 2));
+            playheadBoxRef.current.setAttribute("x", String(cursorX - boxW / 2));
             playheadBoxRef.current.setAttribute("width", String(boxW));
           }
           if (playheadLineRef.current) {
@@ -1092,7 +1148,7 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
     return () => cancelAnimationFrame(rafId);
   }, [getCurrentTime, timeOffsetSec, measureTimeline, measureLayoutLookup]);
 
-  // Smooth auto-scroll only when moving into a new measure row
+  // Smooth auto-scroll when moving to a new row
   useEffect(() => {
     if (!autoScroll) return;
     if (lastScrolledSysRef.current === activeSystemIdx) return;
@@ -1133,29 +1189,27 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
   return (
     <div
       ref={scrollContainerRef}
-      className={`relative flex-1 overflow-y-auto px-3 py-3 pb-52 transition-colors ${
+      className={`relative flex-1 overflow-y-auto px-2.5 py-3 pb-52 transition-colors ${
         paperTheme === "light"
           ? "bg-[#e9eaee] text-zinc-900"
-          : "bg-[#0a0a12] text-zinc-100"
+          : "bg-[#131418] text-zinc-100"
       }`}
       style={{ maxHeight: "62vh", minHeight: "380px" }}
     >
-      <div className="mx-auto flex max-w-full flex-col gap-3">
+      <div className="mx-auto flex max-w-full flex-col gap-2.5">
         {systems.map((sys) => {
           const isActSys = sys.systemIdx === activeSystemIdx;
           return (
             <TabSystemSvg
-              key={`sys-${sys.systemIdx}-${barsPerRow}`}
+              key={`sys-${sys.systemIdx}-${sys.measures[0]?.measure.number ?? 0}-${sys.measures.length}`}
               system={sys}
               isFirstSystem={sys.systemIdx === 0}
               totalMeasures={track.measures.length}
               strings={track.strings}
-              tuningMidi={track.tuningMidi}
-              capo={track.capo ?? 0}
               palette={palette}
               width={svgBaseWidth}
               leftMarginW={leftMarginW}
-              isDark={isDark}
+              showChords={showChords}
               loopStart={loopStart}
               loopEnd={loopEnd}
               loopEnabled={loopEnabled}

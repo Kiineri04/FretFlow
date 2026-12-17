@@ -34,6 +34,7 @@ from chord_engine import (
 from demo_generator import generate_demo_song
 from gp_parser import parse_guitar_pro_file
 from lyrics_service import fetch_lrclib_lyrics
+from melody_tab_engine import MELODY_TAB_VERSION, extract_song_melody_tabs
 from tab_service import TAB_VERSION, fetch_guitar_tab
 from youtube_service import (
     download_youtube_audio,
@@ -733,6 +734,52 @@ def delete_song_gp_tab(song_id: str) -> Dict[str, Any]:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
     return {"deleted": True}
+
+
+@app.get("/api/songs/{song_id}/tab/melody")
+def get_song_melody_tab(song_id: str) -> Dict[str, Any]:
+    """Fetch cached AI Vocal & Lead Melody tabs (or extract on first open)."""
+    song_dir = SONGS_DIR / song_id
+    data = _load_song_json(song_id)
+    melody_path = song_dir / "melody_tab.json"
+    has_stems_now = bool(
+        (song_dir / "stems" / "vocals.mp3").exists()
+        or (song_dir / "stems" / "guitar.mp3").exists()
+    )
+
+    if melody_path.exists():
+        try:
+            with open(melody_path, "r", encoding="utf-8") as f:
+                cached = json.load(f)
+            if (
+                isinstance(cached, dict)
+                and cached.get("found")
+                and int(cached.get("melodyVersion") or 0) >= MELODY_TAB_VERSION
+                and (not has_stems_now or cached.get("usedStems"))
+            ):
+                return cached
+        except Exception:
+            pass
+
+    result = extract_song_melody_tabs(song_dir, data)
+    if result.get("found"):
+        with open(melody_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False)
+    return result
+
+
+@app.post("/api/songs/{song_id}/tab/melody")
+def reanalyze_song_melody_tab(song_id: str) -> Dict[str, Any]:
+    """Force fresh AI extraction of Vocal & Lead Melody tabs."""
+    song_dir = SONGS_DIR / song_id
+    data = _load_song_json(song_id)
+    melody_path = song_dir / "melody_tab.json"
+
+    result = extract_song_melody_tabs(song_dir, data)
+    if result.get("found"):
+        with open(melody_path, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False)
+    return result
 
 
 @app.get("/api/songs/{song_id}/stems/{stem_name}")

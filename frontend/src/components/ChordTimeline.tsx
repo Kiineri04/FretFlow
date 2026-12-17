@@ -18,7 +18,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { ChordBeat, GuitarProTabData, GuitarTabData, InternetChordMatch, SongSection } from "@/lib/api";
+import { ChordBeat, GuitarProTabData, GuitarTabData, InternetChordMatch, MelodyTabData, SongSection } from "@/lib/api";
 import { TabNote } from "@/lib/tabSheet";
 import { COMMON_CHORD_OPTIONS, transposeChord } from "@/lib/musicTheory";
 import GuitarTabView from "@/components/GuitarTabView";
@@ -50,11 +50,15 @@ interface ChordTimelineProps {
   songTitle?: string;
   songArtist?: string;
   songDuration?: number;
+  melodyTab?: MelodyTabData | null;
+  isLoadingMelodyTab?: boolean;
   guitarTab?: GuitarTabData | null;
   isLoadingTab?: boolean;
   gpTab?: GuitarProTabData | null;
   isLoadingGpTab?: boolean;
   onChangeViewMode: (mode: "chords" | "tab") => void;
+  onRequestMelodyTab?: () => void;
+  onReanalyzeMelodyTab?: () => Promise<void>;
   onRequestInternetTab?: () => void;
   onSearchInternetTab?: (query: string) => Promise<void>;
   onUploadGpTab?: (file: File) => Promise<void>;
@@ -314,11 +318,15 @@ const ChordTimeline = React.memo(function ChordTimeline({
   songTitle = "",
   songArtist = "",
   songDuration = 0,
+  melodyTab = null,
+  isLoadingMelodyTab = false,
   guitarTab = null,
   isLoadingTab = false,
   gpTab = null,
   isLoadingGpTab = false,
   onChangeViewMode,
+  onRequestMelodyTab,
+  onReanalyzeMelodyTab,
   onRequestInternetTab,
   onSearchInternetTab,
   onUploadGpTab,
@@ -861,6 +869,8 @@ const ChordTimeline = React.memo(function ChordTimeline({
           loopStart={loopStart}
           loopEnd={loopEnd}
           loopEnabled={loopEnabled}
+          melodyTab={melodyTab}
+          isLoadingMelodyTab={isLoadingMelodyTab}
           guitarTab={guitarTab}
           isLoadingTab={isLoadingTab}
           gpTab={gpTab}
@@ -868,6 +878,8 @@ const ChordTimeline = React.memo(function ChordTimeline({
           onSeek={onSeek}
           onPreviewTabNotes={onPreviewTabNotes}
           onLoopMeasure={onLoopRange}
+          onRequestMelodyTab={onRequestMelodyTab}
+          onReanalyzeMelodyTab={onReanalyzeMelodyTab}
           onRequestInternetTab={onRequestInternetTab}
           onSearchInternetTab={onSearchInternetTab}
           onUploadGpTab={onUploadGpTab}

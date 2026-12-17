@@ -34,6 +34,7 @@ export interface TabBeat {
 
 export interface TabMeasure {
   number: number;
+  isEmptyRest?: boolean;
   timeSignature?: [number, number];
   tempo?: number;
   marker?: string;
@@ -63,6 +64,14 @@ export interface GuitarProTabData {
   artist?: string;
   tempo?: number;
   duration?: number;
+  tracks: TabTrack[];
+}
+
+export interface MelodyTabData {
+  found: boolean;
+  melodyVersion?: number;
+  usedStems?: boolean;
+  tempo?: number;
   tracks: TabTrack[];
 }
 
@@ -622,5 +631,59 @@ export function parseAsciiTabToTrack(
     tuningMidi,
     capo,
     measures,
+  };
+}
+
+/**
+ * Shift all played frets on a TabTrack by `semitones` (for Transpose / Capo display).
+ * Keeps frets inside 0..20 and cleanly moves notes to adjacent strings when out of range.
+ */
+export function shiftTrackBySemitones(track: TabTrack, semitones: number): TabTrack {
+  if (!semitones) return track;
+  const tuning = track.tuningMidi;
+  const numStrings = tuning.length;
+
+  const shiftNotePos = (sIdx: number, fret: number): { string: number; fret: number } => {
+    const newFretDirect = fret + semitones;
+    if (newFretDirect >= 0 && newFretDirect <= 19) {
+      return { string: sIdx, fret: newFretDirect };
+    }
+    const baseMidi = tuning[sIdx] ?? 55;
+    const targetMidi = baseMidi + fret + semitones;
+    let bestS = sIdx;
+    let bestF = newFretDirect;
+    let bestDist = 999;
+
+    for (let candS = 0; candS < numStrings; candS++) {
+      const f = targetMidi - tuning[candS];
+      if (f >= 0 && f <= 20) {
+        const dist = Math.abs(candS - sIdx) * 3 + Math.abs(f - 7);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestS = candS;
+          bestF = f;
+        }
+      }
+    }
+    return {
+      string: bestS,
+      fret: Math.max(0, Math.min(24, bestF)),
+    };
+  };
+
+  return {
+    ...track,
+    measures: track.measures.map((m) => ({
+      ...m,
+      beats: m.beats.map((b) => ({
+        ...b,
+        chord: b.chord ? transposeChord(b.chord, semitones, false) : undefined,
+        notes: b.notes.map((n) => {
+          if (typeof n.fret !== "number") return n;
+          const pos = shiftNotePos(n.string, n.fret);
+          return { ...n, string: pos.string, fret: pos.fret };
+        }),
+      })),
+    })),
   };
 }
