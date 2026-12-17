@@ -470,7 +470,7 @@ const GuitarTabView = React.memo(function GuitarTabView({
                     : "border-white/10 bg-white/5 text-zinc-400"
                 }`}
               >
-                {melodyTab.usedStems ? "6-Stem AI (Jernih)" : "Audio Cepat"}
+                {melodyTab.usedStems ? "Demucs AI (Vokal & Lead Murni)" : "Audio Cepat"}
               </span>
             )}
           </div>
@@ -805,9 +805,14 @@ const GuitarTabView = React.memo(function GuitarTabView({
       {subMode === "melody" && (
         <>
           {isLoadingMelodyTab || reanalyzingMelody ? (
-            <div className="flex h-72 flex-col items-center justify-center gap-2 text-xs text-zinc-400">
+            <div className="flex h-72 flex-col items-center justify-center gap-2 px-4 text-center text-xs text-zinc-400">
               <Loader2 className="h-6 w-6 animate-spin text-emerald-400" />
-              <span>Mengekstrak melodi vokal &amp; lead gitar dari audio...</span>
+              <span className="font-semibold text-zinc-200">
+                Memisahkan vokal &amp; gitar lead dengan AI GPU lalu menyusun tab melodi...
+              </span>
+              <span className="text-[11px] text-zinc-500">
+                Pembuatan pertama butuh ~10–18 detik dan otomatis tersimpan agar pembukaan berikutnya instan.
+              </span>
             </div>
           ) : activeMelodyTrack ? (
             <SongsterrTabSheet

@@ -1,33 +1,38 @@
 """
-AI Melody Tab Transcription Engine for Korda (Melodi Vokal & Melodi Lead).
+AI Melody Tab Transcription Engine v3 for Korda (Melodi Vokal & Melodi Lead).
 
-Extracts single-note melody tablature directly from each song's audio:
-  - Track 1: Melodi Vokal (Demucs vocals.mp3 if present, else STFT Mid-Side
-    spectral center isolation + 160–3600 Hz vocal band from original.mp3)
-  - Track 2: Melodi Lead (Demucs guitar.mp3 if present, else HPSS harmonic
-    component + 210 Hz high-pass filter from original.mp3)
-  - Pitch tracking via fast YIN + adaptive RMS/flatness voicing mask +
-    octave stabilization + key-aware rhythmic quantization
-  - Ergonomic guitar fretboard mapping via Viterbi DP over (string, fret)
-    keeping tied notes locked to identical frets and annotating slides / H-P.
+Pipeline:
+  1. True Stem Isolation: Uses Demucs 6-stem vocals.mp3 & guitar.mp3 when saved on disk,
+     or runs GPU-accelerated htdemucs_6s in-memory on original.mp3 so Melodi Vokal
+     hears ONLY the isolated singer and Melodi Lead hears ONLY the isolated lead guitar
+     (without modifying 6-Stem Mixer disk state).
+  2. Multi-Harmonic CQT + Vectorized Viterbi HMM Pitch Tracking: Computes 36-bin/octave
+     CQT harmonic salience across MIDI 40..84 with adaptive silence/tonality thresholds,
+     instrument-specific range priors (vocal D3..G5 vs upper-voice lead guitar), and
+     Viterbi decoding to eliminate octave jumps & single-frame glitches.
+  3. Calm 8th-Note Quantization + Ergonomic Guitar Fretboard Mapping: Quantizes onto
+     clean 8th-note phrasing, ties sustained notes cleanly across beats/barlines, and
+     maps concert pitches to optimal guitar (string, fret) positions with Viterbi DP.
 """
 
 from __future__ import annotations
 
 import math
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import librosa
 import numpy as np
 import soundfile as sf
-from scipy.signal import butter, medfilt, resample_poly, sosfiltfilt
+from scipy.signal import butter, resample_poly, sosfiltfilt
 
-MELODY_TAB_VERSION = 2
+MELODY_TAB_VERSION = 3
 
 STD_STRINGS = ["e", "B", "G", "D", "A", "E"]
 STD_MIDI = [64, 59, 55, 50, 45, 40]  # string index 0..5 (high e -> low E)
+
+_DEMUCS_MELODY_LOCK = threading.Lock()
 
 NOTE_NAME_TO_PC = {
     "C": 0,
@@ -50,6 +55,16 @@ NOTE_NAME_TO_PC = {
 }
 
 
+def _resample_to_22k(mono: np.ndarray, sr: int) -> np.ndarray:
+    arr = mono.astype(np.float32, copy=False)
+    if sr == 44100:
+        return resample_poly(arr, 1, 2).astype(np.float32)
+    if sr == 22050:
+        return arr
+    g = math.gcd(22050, int(sr))
+    return resample_poly(arr, 22050 // g, int(sr) // g).astype(np.float32)
+
+
 def _load_audio_22k(path: Path, stereo: bool = False) -> Tuple[Optional[np.ndarray], int]:
     """Load audio quickly via soundfile + resample_poly to 22050 Hz."""
     if not path or not path.exists():
@@ -67,30 +82,16 @@ def _load_audio_22k(path: Path, stereo: bool = False) -> Tuple[Optional[np.ndarr
         return None, 22050
 
     if not stereo or data.shape[1] < 2:
-        arr = np.mean(data, axis=1).astype(np.float32)
-        if sr == 44100:
-            arr = resample_poly(arr, 1, 2).astype(np.float32)
-        elif sr != 22050:
-            g = math.gcd(22050, int(sr))
-            arr = resample_poly(arr, 22050 // g, int(sr) // g).astype(np.float32)
-        return arr, 22050
+        mono = np.mean(data, axis=1)
+        return _resample_to_22k(mono, int(sr)), 22050
 
-    left = data[:, 0]
-    right = data[:, 1]
-    if sr == 44100:
-        left = resample_poly(left, 1, 2)
-        right = resample_poly(right, 1, 2)
-    elif sr != 22050:
-        g = math.gcd(22050, int(sr))
-        left = resample_poly(left, 22050 // g, int(sr) // g)
-        right = resample_poly(right, 22050 // g, int(sr) // g)
-    return np.stack([left.astype(np.float32), right.astype(np.float32)], axis=0), 22050
+    left = _resample_to_22k(data[:, 0], int(sr))
+    right = _resample_to_22k(data[:, 1], int(sr))
+    return np.stack([left, right], axis=0), 22050
 
 
-def _isolate_vocal_from_stereo(stereo_22k: np.ndarray, sr: int = 22050) -> np.ndarray:
-    """
-    Fast Mid-Side STFT spectral mask + 160–3600 Hz bandpass to isolate center-panned lead vocals.
-    """
+def _isolate_vocal_fallback_22k(stereo_22k: np.ndarray, sr: int = 22050) -> np.ndarray:
+    """Fallback STFT Mid-Side vocal isolation if Demucs is unavailable."""
     if stereo_22k.ndim != 2 or stereo_22k.shape[0] < 2:
         mono = stereo_22k.squeeze().astype(np.float32)
     else:
@@ -98,66 +99,137 @@ def _isolate_vocal_from_stereo(stereo_22k: np.ndarray, sr: int = 22050) -> np.nd
         side = 0.5 * (stereo_22k[0] - stereo_22k[1])
         S_mid = librosa.stft(mid, n_fft=2048, hop_length=512)
         S_side = librosa.stft(side, n_fft=2048, hop_length=512)
-
         mag_m = np.abs(S_mid)
         mag_s = np.abs(S_side)
         mask = (mag_m ** 2) / (mag_m ** 2 + 1.6 * (mag_s ** 2) + 1e-8)
-
         freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)[:, None]
         band = np.where((freqs >= 160.0) & (freqs <= 3600.0), 1.0, 0.08).astype(np.float32)
         mono = librosa.istft(S_mid * mask * band, hop_length=512, length=len(mid)).astype(
             np.float32
         )
-
     sos = butter(4, [160.0, 3600.0], btype="bandpass", fs=sr, output="sos")
     return sosfiltfilt(sos, mono).astype(np.float32)
 
 
-def _isolate_lead_from_mono(mono_22k: np.ndarray, sr: int = 22050) -> np.ndarray:
-    """Fast bandpass (220–3600 Hz) to isolate lead melodic register above bass/kick."""
+def _isolate_lead_fallback_22k(mono_22k: np.ndarray, sr: int = 22050) -> np.ndarray:
+    """Fallback bandpass lead isolation if Demucs is unavailable."""
     sos = butter(4, [220.0, 3600.0], btype="bandpass", fs=sr, output="sos")
     return sosfiltfilt(sos, mono_22k).astype(np.float32)
 
 
-def _apply_vocal_lyric_gate(
-    frame_times: np.ndarray,
-    voiced_mask: np.ndarray,
-    lyrics: Any,
-    sections: Optional[List[Dict[str, Any]]] = None,
-) -> np.ndarray:
-    """Gate non-stem vocal frames to synced lyric windows or mute instrumental sections."""
-    if len(frame_times) == 0:
-        return voiced_mask
+def _get_isolated_vocal_and_guitar_22k(
+    song_dir: Path,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], bool]:
+    """
+    Obtain truly separated vocal & lead guitar 22050 Hz mono waveforms.
+    Uses saved 6-stem MP3s if present, or runs in-memory GPU Demucs on original.mp3.
+    Returns: (y_vocal_22k, y_lead_22k, used_stems)
+    """
+    vocals_stem = song_dir / "stems" / "vocals.mp3"
+    guitar_stem = song_dir / "stems" / "guitar.mp3"
+    other_stem = song_dir / "stems" / "other.mp3"
+    orig_mp3 = song_dir / "original.mp3"
 
-    if isinstance(lyrics, dict) and lyrics.get("synced"):
-        lines = lyrics.get("lines") or []
-        if len(lines) >= 6:
-            in_lyric = np.zeros_like(voiced_mask, dtype=bool)
-            for ln in lines:
-                t0 = float(ln.get("time") or 0.0) - 0.35
-                t1 = float(ln.get("endTime") or (t0 + 2.0)) + 0.45
-                lo = int(np.searchsorted(frame_times, t0, side="left"))
-                hi = int(np.searchsorted(frame_times, t1, side="right"))
-                if hi > lo:
-                    in_lyric[lo:hi] = True
-            return voiced_mask & in_lyric
+    if vocals_stem.exists() and guitar_stem.exists():
+        y_voc, _ = _load_audio_22k(vocals_stem, stereo=False)
+        y_gtr, _ = _load_audio_22k(guitar_stem, stereo=False)
+        if y_gtr is not None and len(y_gtr) > 0 and other_stem.exists():
+            p90_g = float(np.percentile(np.abs(y_gtr), 90))
+            if p90_g < 0.015:
+                y_oth, _ = _load_audio_22k(other_stem, stereo=False)
+                if y_oth is not None and len(y_oth) == len(y_gtr):
+                    y_gtr = (0.85 * y_oth + 0.5 * y_gtr).astype(np.float32)
+        return y_voc, y_gtr, True
 
-    # Without synced lyrics, silence instrumental intro/solo/interlude windows
-    if sections:
-        gated = voiced_mask.copy()
-        for sec in sections:
-            kind = str(sec.get("kind") or "").lower()
-            if kind in {"intro", "solo", "interlude"}:
-                s0 = float(sec.get("startTime") or 0.0)
-                s1 = float(sec.get("endTime") or 0.0)
-                if s1 > s0:
-                    lo = int(np.searchsorted(frame_times, s0, side="left"))
-                    hi = int(np.searchsorted(frame_times, s1, side="right"))
-                    if hi > lo:
-                        gated[lo:hi] = False
-        return gated
+    if not orig_mp3.exists():
+        return None, None, False
 
-    return voiced_mask
+    # Try GPU-accelerated Demucs htdemucs_6s in-memory separation (does NOT write partial stems to disk)
+    try:
+        import torch
+        from demucs.apply import apply_model
+        from audio_pipeline import _get_demucs_model
+
+        data, sr = sf.read(str(orig_mp3), dtype="float32", always_2d=True)
+        if data.size == 0:
+            return None, None, False
+
+        if data.shape[1] == 1:
+            stereo = np.repeat(data, 2, axis=1)
+        else:
+            stereo = data[:, :2]
+
+        with _DEMUCS_MELODY_LOCK:
+            model, device = _get_demucs_model()
+            model_sr = int(getattr(model, "samplerate", 44100) or 44100)
+            if int(sr) != model_sr:
+                g = math.gcd(model_sr, int(sr))
+                stereo = resample_poly(stereo, model_sr // g, int(sr) // g, axis=0).astype(
+                    np.float32
+                )
+
+            wav = None
+            sources = None
+            try:
+                wav = torch.from_numpy(stereo.T.copy()).unsqueeze(0).to(device)
+                with torch.no_grad():
+                    sources = apply_model(
+                        model,
+                        wav,
+                        device=device,
+                        shifts=0,
+                        split=True,
+                        overlap=0.15,
+                        progress=False,
+                    )[0]
+                src_names = list(model.sources)
+
+                voc_mono = (
+                    sources[src_names.index("vocals")].mean(dim=0).detach().cpu().numpy()
+                    if "vocals" in src_names
+                    else None
+                )
+                gtr_mono = (
+                    sources[src_names.index("guitar")].mean(dim=0).detach().cpu().numpy()
+                    if "guitar" in src_names
+                    else None
+                )
+                oth_mono = (
+                    sources[src_names.index("other")].mean(dim=0).detach().cpu().numpy()
+                    if "other" in src_names
+                    else None
+                )
+            finally:
+                del wav, sources
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+        y_voc = _resample_to_22k(voc_mono, model_sr) if voc_mono is not None else None
+        y_gtr = _resample_to_22k(gtr_mono, model_sr) if gtr_mono is not None else None
+        y_oth = _resample_to_22k(oth_mono, model_sr) if oth_mono is not None else None
+
+        if y_gtr is not None and y_oth is not None:
+            p90_g = float(np.percentile(np.abs(y_gtr), 90))
+            if p90_g < 0.015:
+                y_gtr = (0.85 * y_oth + 0.5 * y_gtr).astype(np.float32)
+
+        if y_voc is not None or y_gtr is not None:
+            return y_voc, y_gtr, True
+    except Exception:
+        pass
+
+    # Safe non-Demucs fallback if GPU/model loading unexpectedly fails
+    orig_stereo, sr_22 = _load_audio_22k(orig_mp3, stereo=True)
+    if orig_stereo is None:
+        return None, None, False
+    y_voc = _isolate_vocal_fallback_22k(orig_stereo, sr=sr_22)
+    mono_22k = (
+        0.5 * (orig_stereo[0] + orig_stereo[1])
+        if orig_stereo.ndim == 2 and orig_stereo.shape[0] >= 2
+        else orig_stereo.squeeze().astype(np.float32)
+    )
+    y_gtr = _isolate_lead_fallback_22k(mono_22k, sr=sr_22)
+    return y_voc, y_gtr, False
 
 
 def _parse_key_scale_pcs(key_label: str) -> Set[int]:
@@ -173,88 +245,206 @@ def _parse_key_scale_pcs(key_label: str) -> Set[int]:
     return {(root_pc + iv) % 12 for iv in intervals}
 
 
-def _extract_pitch_frames(
+def _extract_cqt_viterbi_melody(
     y: np.ndarray,
-    sr: int,
-    is_isolated_stem: bool,
-    fmin: float,
-    fmax: float,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    sr: int = 22050,
+    mode: str = "vocal",
+    scale_pcs: Optional[Set[int]] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Track fundamental melody pitch (f0 -> float MIDI) + voicing mask + onset envelope.
+    Track fundamental melody pitch (MIDI 40..84, or -1 for rest) using:
+      - 36-bin/octave CQT (3 bins per semitone for +-33 cents vibrato tolerance)
+      - Fundamental-capped multi-harmonic salience (h1 + 0.62*h2 + 0.40*h3 + 0.24*h4)
+      - Mode-specific register prior (vocal human range vs lead upper voice)
+      - Vectorized 46-state Viterbi HMM decoding with explicit unvoiced/rest state
     """
     hop = 512
-    f0 = librosa.yin(y, fmin=fmin, fmax=fmax, sr=sr, frame_length=2048, hop_length=hop)
+    n_bins = 76 * 3  # 228 bins from E2 (~82.4 Hz) up to ~6525 Hz (< 11025 Hz Nyquist)
+    C = np.abs(
+        librosa.cqt(
+            y,
+            sr=sr,
+            hop_length=hop,
+            fmin=float(librosa.note_to_hz("E2")),
+            n_bins=n_bins,
+            bins_per_octave=36,
+        )
+    )
     rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=hop)[0]
-    flatness = librosa.feature.spectral_flatness(y=y, n_fft=2048, hop_length=hop)[0]
     onset_env = librosa.onset.onset_strength(y=y, sr=sr, hop_length=hop)
 
-    n_frames = min(len(f0), len(rms), len(flatness), len(onset_env))
-    f0 = f0[:n_frames]
+    n_frames = min(C.shape[1], len(rms), len(onset_env))
+    if n_frames == 0:
+        return np.zeros(0), np.zeros(0, dtype=np.int32), np.zeros(0)
+
+    C = C[:, :n_frames]
     rms = rms[:n_frames]
-    flatness = flatness[:n_frames]
     onset_env = onset_env[:n_frames]
 
-    p90 = float(np.percentile(rms, 90)) if n_frames > 0 else 0.05
-    rms_thresh = max(0.010, (0.15 if is_isolated_stem else 0.26) * p90)
-    flat_thresh = 0.18 if is_isolated_stem else 0.085
+    p95_global = float(np.percentile(C, 95)) if C.size > 0 else 1.0
+    C_norm = np.log1p(12.0 * C / max(1e-6, p95_global))
 
-    voiced = (
-        np.isfinite(f0)
-        & (f0 > fmin + 2.0)
-        & (f0 < fmax - 15.0)
-        & (rms >= rms_thresh)
-        & (flatness <= flat_thresh)
+    def _band(bin_idx: int) -> np.ndarray:
+        lo = max(0, bin_idx - 1)
+        hi = min(n_bins - 1, bin_idx + 1)
+        return np.maximum(np.maximum(C_norm[lo], C_norm[bin_idx]), C_norm[hi])
+
+    # Candidate semitones: MIDI 40 (E2) .. MIDI 84 (C6) -> 45 pitches
+    midi_min = 40
+    num_notes = 45
+    salience = np.zeros((num_notes, n_frames), dtype=np.float64)
+
+    for k in range(num_notes):
+        c_bin = k * 3
+        h1 = _band(c_bin)
+        h2 = np.minimum(_band(c_bin + 36), 1.8 * h1)
+        h3 = np.minimum(_band(c_bin + 57), 1.6 * h1)
+        h4 = np.minimum(_band(c_bin + 72), 1.4 * h1)
+        score = h1 + 0.62 * h2 + 0.40 * h3 + 0.24 * h4
+
+        midi_val = midi_min + k
+        if mode == "vocal":
+            # Natural vocal center D3..G5 (50..79)
+            if midi_val < 46:
+                score *= 0.72
+            elif midi_val > 81:
+                score *= 0.78
+            elif 52 <= midi_val <= 77:
+                score *= 1.06
+        else:
+            # Lead guitar prefers upper melody line over low chord roots
+            if midi_val < 48:
+                score *= 0.75
+            else:
+                upper_bias = 1.0 + min(0.18, max(0.0, (midi_val - 52) * 0.008))
+                score *= upper_bias
+
+        salience[k] = score
+
+    # Subtle diatonic scale prior when key is known
+    mean_peak = float(np.mean(np.max(salience, axis=0))) if n_frames > 0 else 1.0
+    if scale_pcs:
+        for k in range(num_notes):
+            if ((midi_min + k) % 12) in scale_pcs:
+                salience[k] += 0.07 * mean_peak
+
+    # Silence + tonal salience floor
+    rms_p90 = float(np.percentile(rms, 90)) if n_frames > 0 else 0.05
+    rms_floor = max(0.008, (0.11 if mode == "vocal" else 0.14) * rms_p90)
+    peak_s = np.max(salience, axis=0)
+    s_p90 = float(np.percentile(peak_s, 90)) if n_frames > 0 else 1.0
+
+    num_states = num_notes + 1  # state 0 = Unvoiced / Rest, states 1..45 = MIDI 40..84
+    emission = np.empty((num_states, n_frames), dtype=np.float64)
+
+    silent_mask = (rms < rms_floor) | (peak_s < 0.24 * s_p90)
+    rest_score = np.where(silent_mask, peak_s + 2.5, 0.42 * s_p90)
+    emission[0] = rest_score
+
+    voiced_scores = salience.copy()
+    voiced_scores[:, silent_mask] = -5.0
+    emission[1:] = voiced_scores
+
+    # Precompute 46x46 transition matrix
+    trans = np.zeros((num_states, num_states), dtype=np.float64)
+    trans[0, 0] = 0.0
+    trans[0, 1:] = -0.48
+    trans[1:, 0] = -0.48
+    for s1 in range(1, num_states):
+        for s2 in range(1, num_states):
+            diff = abs(s2 - s1)
+            if diff == 0:
+                trans[s1, s2] = 0.0
+            elif diff <= 4:
+                trans[s1, s2] = -0.22 * diff
+            elif diff <= 11:
+                trans[s1, s2] = -0.95 - 0.10 * diff
+            elif diff == 12:
+                trans[s1, s2] = -3.4
+            else:
+                trans[s1, s2] = -4.2
+
+    # Vectorized Viterbi forward pass
+    backptr = np.zeros((n_frames, num_states), dtype=np.int16)
+    v = emission[:, 0].copy()
+
+    for t in range(1, n_frames):
+        scores = v[:, None] + trans
+        best_prev = np.argmax(scores, axis=0)
+        backptr[t] = best_prev
+        v = scores[best_prev, np.arange(num_states)] + emission[:, t]
+
+    path_states = np.zeros(n_frames, dtype=np.int32)
+    path_states[-1] = int(np.argmax(v))
+    for t in range(n_frames - 1, 0, -1):
+        path_states[t - 1] = int(backptr[t, path_states[t]])
+
+    midi_path = np.where(path_states == 0, -1, (midi_min - 1) + path_states).astype(
+        np.int32
     )
 
-    midi_frames = np.full(n_frames, np.nan, dtype=np.float32)
-    valid_idx = np.where(voiced)[0]
-    if len(valid_idx) > 0:
-        midi_frames[valid_idx] = 69.0 + 12.0 * np.log2(np.maximum(1e-3, f0[valid_idx]) / 440.0)
-
-    # Smooth contiguous voiced runs (5-frame median) & suppress isolated 1-2 frame spikes
+    # Drop isolated voiced runs shorter than 4 frames (~92ms)
     i = 0
     while i < n_frames:
-        if not voiced[i]:
+        if midi_path[i] < 0:
             i += 1
             continue
         j = i
-        while j < n_frames and voiced[j]:
+        while j < n_frames and midi_path[j] >= 0:
             j += 1
-        run_len = j - i
-        if run_len < 4:
-            voiced[i:j] = False
-            midi_frames[i:j] = np.nan
-        else:
-            seg = midi_frames[i:j]
-            k = 9 if run_len >= 9 else (5 if run_len >= 5 else 3)
-            midi_frames[i:j] = medfilt(seg, kernel_size=k).astype(np.float32)
+        if (j - i) < 4:
+            midi_path[i:j] = -1
         i = j
 
-    # Octave stabilization against neighborhood median (+/- 12 semitone jumps)
-    voiced_indices = np.where(voiced)[0]
-    if len(voiced_indices) >= 12:
-        half_win = 16
-        for k_pos, f_idx in enumerate(voiced_indices):
-            lo = max(0, k_pos - half_win)
-            hi = min(len(voiced_indices), k_pos + half_win + 1)
-            local_med = float(np.median(midi_frames[voiced_indices[lo:hi]]))
-            cur_val = float(midi_frames[f_idx])
-            if abs((cur_val + 12.0) - local_med) + 2.5 < abs(cur_val - local_med):
-                midi_frames[f_idx] = cur_val + 12.0
-            elif abs((cur_val - 12.0) - local_med) + 2.5 < abs(cur_val - local_med):
-                midi_frames[f_idx] = cur_val - 12.0
-
     frame_times = librosa.frames_to_time(np.arange(n_frames), sr=sr, hop_length=hop)
-    return frame_times, midi_frames, voiced, onset_env
+    return frame_times, midi_path, onset_env
 
 
-def _fold_midi_for_guitar(midi_int: int) -> int:
-    """Fold detected vocal/lead MIDI smoothly into comfortable guitar fretboard range (50..78)."""
+def _apply_vocal_gate_fallback(
+    frame_times: np.ndarray,
+    midi_path: np.ndarray,
+    lyrics: Any,
+    sections: Optional[List[Dict[str, Any]]] = None,
+) -> np.ndarray:
+    """When Demucs wasn't used, mute non-vocal instrumental sections via lyrics/sections."""
+    if len(frame_times) == 0:
+        return midi_path
+
+    out = midi_path.copy()
+    if isinstance(lyrics, dict) and lyrics.get("synced"):
+        lines = lyrics.get("lines") or []
+        if len(lines) >= 6:
+            in_lyric = np.zeros(len(out), dtype=bool)
+            for ln in lines:
+                t0 = float(ln.get("time") or 0.0) - 0.35
+                t1 = float(ln.get("endTime") or (t0 + 2.0)) + 0.45
+                lo = int(np.searchsorted(frame_times, t0, side="left"))
+                hi = int(np.searchsorted(frame_times, t1, side="right"))
+                if hi > lo:
+                    in_lyric[lo:hi] = True
+            out[~in_lyric] = -1
+            return out
+
+    if sections:
+        for sec in sections:
+            kind = str(sec.get("kind") or "").lower()
+            if kind in {"intro", "solo", "interlude"}:
+                s0 = float(sec.get("startTime") or 0.0)
+                s1 = float(sec.get("endTime") or 0.0)
+                if s1 > s0:
+                    lo = int(np.searchsorted(frame_times, s0, side="left"))
+                    hi = int(np.searchsorted(frame_times, s1, side="right"))
+                    if hi > lo:
+                        out[lo:hi] = -1
+    return out
+
+
+def _clamp_guitar_concert_midi(midi_int: int) -> int:
+    """Keep true concert pitch; only fold by octave if strictly outside guitar range 40..84."""
     m = int(midi_int)
-    while m < 45:
+    while m < 40:
         m += 12
-    while m > 81:
+    while m > 84:
         m -= 12
     return m
 
@@ -272,24 +462,21 @@ def _viterbi_guitar_fingering(
 
     candidates_per_note: List[List[Tuple[int, int, float]]] = []
     for ev in note_events:
-        target_midi = _fold_midi_for_guitar(int(ev["midi"]))
+        target_midi = _clamp_guitar_concert_midi(int(ev["midi"]))
         cands: List[Tuple[int, int, float]] = []
         for s_idx, open_midi in enumerate(tuning_midi):
             fret = target_midi - open_midi
-            if 0 <= fret <= 17:
-                # Prefer comfortable lead guitar box (frets 5..12) and strings G/B/D/e
-                box_penalty = 0.0 if 3 <= fret <= 12 else (1.4 if fret == 0 else (fret - 12) * 0.9)
-                str_penalty = 0.0 if s_idx in (0, 1, 2, 3) else 0.7
+            if 0 <= fret <= 20:
+                # Prefer comfortable mid-neck lead box (frets 5..12) and D/G/B/e strings
+                box_penalty = (
+                    0.0
+                    if 4 <= fret <= 12
+                    else (1.1 if 1 <= fret <= 3 else (1.5 if fret == 0 else (fret - 12) * 0.7))
+                )
+                str_penalty = 0.0 if s_idx <= 3 else 0.7
                 cands.append((s_idx, fret, box_penalty + str_penalty))
         if not cands:
-            # Octave fallback if out of 0..17 range
-            shifted = target_midi + (12 if target_midi < tuning_midi[-1] else -12)
-            for s_idx, open_midi in enumerate(tuning_midi):
-                fret = shifted - open_midi
-                if 0 <= fret <= 17:
-                    cands.append((s_idx, fret, 2.5))
-        if not cands:
-            cands.append((2, 7, 5.0))
+            cands.append((0, max(0, min(22, target_midi - tuning_midi[0])), 4.0))
         candidates_per_note.append(cands)
 
     n = len(note_events)
@@ -326,7 +513,6 @@ def _viterbi_guitar_fingering(
                     best_pi = pi
 
             if is_tie and best_val >= 1e8:
-                # Fallback if tie target couldn't match string/fret exactly
                 best_pi = int(np.argmin(dp[i - 1]))
                 best_val = dp[i - 1][best_pi] + 50.0 + u_cost
 
@@ -341,7 +527,6 @@ def _viterbi_guitar_fingering(
     for i in range(n - 2, -1, -1):
         chosen_idx[i] = back[i + 1][chosen_idx[i + 1]]
 
-    # Post-pass: guarantee exact identical (string, fret) on any tie continuation
     result: List[Tuple[int, int]] = []
     for i in range(n):
         if i > 0 and note_events[i].get("tie"):
@@ -355,10 +540,7 @@ def _viterbi_guitar_fingering(
 def _decompose_slots_to_durations(
     total_slots: int, slots_per_whole: int
 ) -> List[Tuple[int, bool]]:
-    """
-    Break a run of `total_slots` into Songsterr musical durations (duration, dotted).
-    Supported values: 1, 2, 4, 8, 16 (and dotted variants).
-    """
+    """Break `total_slots` into standard musical durations (1, 2, 4, 8, 16 + dotted)."""
     table: List[Tuple[int, int, bool]] = []
     for dur in (1, 2, 4, 8, 16):
         base_slots = max(1, round(slots_per_whole / dur))
@@ -367,7 +549,6 @@ def _decompose_slots_to_durations(
             table.append((dotted_slots, dur, True))
         table.append((base_slots, dur, False))
 
-    # Deduplicate and sort descending by slot length
     seen_s: Set[int] = set()
     ordered: List[Tuple[int, int, bool]] = []
     for s_len, dur, dotted in sorted(table, key=lambda x: (-x[0], x[1], x[2])):
@@ -397,28 +578,22 @@ def _quantize_track_to_measures(
     bpm: float,
     sections: List[Dict[str, Any]],
     frame_times: np.ndarray,
-    midi_frames: np.ndarray,
-    voiced_mask: np.ndarray,
+    midi_path: np.ndarray,
     onset_env: np.ndarray,
-    scale_pcs: Set[int],
     track_id: str,
     track_name: str,
     instrument: str,
 ) -> Dict[str, Any]:
-    """Quantize frame-level melody pitch into rhythmic guitar tab measures."""
-    # Clean 8th-note base grid (max 8 slots per 4/4 bar) for calm, readable phrasing
+    """Quantize discrete CQT+Viterbi MIDI frames onto a calm 8th-note grid per bar."""
     subs_per_beat = 2
-    slots_per_bar = beats_per_bar * subs_per_beat
     slots_per_whole = 4 * subs_per_beat
 
-    # Group input beats by bar number
     bars_map: Dict[int, List[Dict[str, Any]]] = {}
     for b in beats:
         bar_num = int(b.get("bar") or 1)
         bars_map.setdefault(bar_num, []).append(b)
     bar_numbers = sorted(bars_map.keys())
 
-    # Section start lookup by bar number
     sec_by_bar: Dict[int, Dict[str, Any]] = {}
     for sec in sections or []:
         sb = int(sec.get("startBar") or 0)
@@ -427,7 +602,7 @@ def _quantize_track_to_measures(
 
     onset_thresh = float(np.percentile(onset_env, 86)) if len(onset_env) > 0 else 1.0
 
-    # Pre-quantize every bar into slot tuples: (midi_or_None, is_reattack, t_start, t_end)
+    # Slot quantization: (midi_or_None, is_reattack, t_start, t_end)
     bar_slots: Dict[int, List[Tuple[Optional[int], bool, float, float]]] = {}
     for bar_num in bar_numbers:
         b_list = bars_map[bar_num]
@@ -445,59 +620,40 @@ def _quantize_track_to_measures(
                     slots.append((None, False, st, en))
                     continue
 
-                v_slice = voiced_mask[f_lo:f_hi]
-                if np.sum(v_slice) < max(1, (f_hi - f_lo) * 0.45):
+                seg = midi_path[f_lo:f_hi]
+                voiced_vals = seg[seg >= 0]
+                if len(voiced_vals) < max(1, (f_hi - f_lo) * 0.45):
                     slots.append((None, False, st, en))
                     continue
 
-                m_vals = midi_frames[f_lo:f_hi][v_slice]
-                med_m = float(np.median(m_vals))
-                rounded = int(round(med_m))
-
-                # Scale-aware subtle nudge only when fractional pitch is near .5 boundary
-                if scale_pcs and (rounded % 12) not in scale_pcs and abs(med_m - rounded) >= 0.34:
-                    alt = math.floor(med_m) if med_m < rounded else math.ceil(med_m)
-                    if (int(alt) % 12) in scale_pcs:
-                        rounded = int(alt)
-
+                uniq, counts = np.unique(voiced_vals, return_counts=True)
+                best_midi = int(uniq[int(np.argmax(counts))])
                 peak_onset = float(np.max(onset_env[f_lo:f_hi])) if f_hi > f_lo else 0.0
                 is_reattack = peak_onset >= onset_thresh
-                slots.append((rounded, is_reattack, st, en))
+                slots.append((best_midi, is_reattack, st, en))
         bar_slots[bar_num] = slots
 
-    # Anti-wobble passes so vibrato/micro-glitches stay readable like Songsterr tabs
+    # 3 anti-wobble smoothing passes across each bar's 8th-note slots
     for bar_num in bar_numbers:
         sl = bar_slots[bar_num]
-        # Pass 1: Bridge tiny 1-slot dropout between identical pitches
         for i in range(1, len(sl) - 1):
             if sl[i][0] is None and sl[i - 1][0] is not None and sl[i - 1][0] == sl[i + 1][0]:
                 sl[i] = (sl[i - 1][0], False, sl[i][2], sl[i][3])
-        # Pass 2: Flatten 1-slot +/-1..2 semitone pitch wobble between identical flanking notes
         for i in range(1, len(sl) - 1):
-            m_cur = sl[i][0]
-            m_prev = sl[i - 1][0]
-            m_next = sl[i + 1][0]
-            if (
-                m_cur is not None
-                and m_prev is not None
-                and m_prev == m_next
-                and abs(m_cur - m_prev) <= 2
-            ):
-                sl[i] = (m_prev, False, sl[i][2], sl[i][3])
-        # Pass 3: Drop weak isolated 1-slot blips surrounded by silence
+            mc, mp, mn = sl[i][0], sl[i - 1][0], sl[i + 1][0]
+            if mc is not None and mp is not None and mp == mn and abs(mc - mp) <= 1:
+                sl[i] = (mp, False, sl[i][2], sl[i][3])
         for i in range(len(sl)):
             if sl[i][0] is None:
                 continue
-            prev_none = (i == 0 or sl[i - 1][0] is None)
-            next_none = (i == len(sl) - 1 or sl[i + 1][0] is None)
+            prev_none = i == 0 or sl[i - 1][0] is None
+            next_none = i == len(sl) - 1 or sl[i + 1][0] is None
             if prev_none and next_none and not sl[i][1]:
                 sl[i] = (None, False, sl[i][2], sl[i][3])
 
-    # Build measures & track note events for Viterbi guitar fingering
     measures_out: List[Dict[str, Any]] = []
     flat_note_events: List[Dict[str, Any]] = []
-    flat_note_targets: List[Tuple[int, int]] = []  # (measure_idx, beat_idx)
-
+    flat_note_targets: List[Tuple[int, int]] = []
     prev_bar_end_midi: Optional[int] = None
 
     for m_idx, bar_num in enumerate(bar_numbers):
@@ -536,7 +692,6 @@ def _quantize_track_to_measures(
             measures_out.append(m_dict)
             continue
 
-        # Merge contiguous runs within the bar
         runs: List[Dict[str, Any]] = []
         idx = 0
         while idx < len(sl):
@@ -581,7 +736,11 @@ def _quantize_track_to_measures(
             for p_idx, (dur, dotted) in enumerate(parts):
                 part_slots = (1.5 if dotted else 1.0) * (slots_per_whole / dur)
                 frac = min(1.0, part_slots / total_run_slots)
-                p_end = run["endSec"] if p_idx == len(parts) - 1 else min(run["endSec"], t_cur + run_span * frac)
+                p_end = (
+                    run["endSec"]
+                    if p_idx == len(parts) - 1
+                    else min(run["endSec"], t_cur + run_span * frac)
+                )
 
                 b_id = f"{track_id}-m{bar_num}-b{b_counter}"
                 b_counter += 1
@@ -639,7 +798,6 @@ def _quantize_track_to_measures(
             m_dict["markerKind"] = sec_info.get("kind")
         measures_out.append(m_dict)
 
-    # Solve ergonomic fretboard (string, fret) sequence with Viterbi DP
     fingerings = _viterbi_guitar_fingering(flat_note_events, STD_MIDI)
 
     for ev_idx, ((m_i, b_i), (s_idx, fret)) in enumerate(zip(flat_note_targets, fingerings)):
@@ -649,7 +807,6 @@ def _quantize_track_to_measures(
         if not note_obj.get("tie"):
             note_obj.pop("tie", None)
 
-        # Annotate quick same-string slides or legato hammer-ons/pull-offs
         if ev_idx + 1 < len(flat_note_events):
             cur_ev = flat_note_events[ev_idx]
             nxt_ev = flat_note_events[ev_idx + 1]
@@ -680,7 +837,8 @@ def extract_song_melody_tabs(
     song_dir: Path, song_data: Dict[str, Any]
 ) -> Dict[str, Any]:
     """
-    Extract both Vocal Melody & Lead Guitar Melody tabs from a processed Korda song.
+    Extract separated Vocal Melody & Lead Guitar Melody tabs using GPU Demucs +
+    Multi-Harmonic CQT Viterbi pitch tracking.
     """
     beats = list(song_data.get("beats") or [])
     if not beats:
@@ -691,111 +849,50 @@ def extract_song_melody_tabs(
     sections = list(song_data.get("sections") or [])
     scale_pcs = _parse_key_scale_pcs(str(song_data.get("key") or ""))
 
-    vocals_stem = song_dir / "stems" / "vocals.mp3"
-    guitar_stem = song_dir / "stems" / "guitar.mp3"
-    orig_mp3 = song_dir / "original.mp3"
-
-    used_stems = bool(vocals_stem.exists() or guitar_stem.exists())
-
-    # Load original.mp3 ONCE only if needed by either vocal or lead fallback
-    orig_stereo: Optional[np.ndarray] = None
-    orig_sr = 22050
-    need_orig = (not vocals_stem.exists()) or (not guitar_stem.exists())
-    if need_orig and orig_mp3.exists():
-        orig_stereo, orig_sr = _load_audio_22k(orig_mp3, stereo=True)
-
-    # 1. Vocal Melody Source
-    y_vocal: Optional[np.ndarray] = None
-    vocal_isolated = False
-    if vocals_stem.exists():
-        y_vocal, _ = _load_audio_22k(vocals_stem, stereo=False)
-        vocal_isolated = True
-    elif orig_stereo is not None:
-        y_vocal = _isolate_vocal_from_stereo(orig_stereo, sr=orig_sr)
-
-    # 2. Lead Guitar / Lead Melody Source
-    y_lead: Optional[np.ndarray] = None
-    lead_isolated = False
-    if guitar_stem.exists():
-        y_lead, _ = _load_audio_22k(guitar_stem, stereo=False)
-        lead_isolated = True
-    elif orig_stereo is not None:
-        mono_22k = (
-            0.5 * (orig_stereo[0] + orig_stereo[1])
-            if orig_stereo.ndim == 2 and orig_stereo.shape[0] >= 2
-            else orig_stereo.squeeze().astype(np.float32)
-        )
-        y_lead = _isolate_lead_from_mono(mono_22k, sr=orig_sr)
-
+    y_vocal, y_lead, used_stems = _get_isolated_vocal_and_guitar_22k(song_dir)
     tracks: List[Dict[str, Any]] = []
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        fut_v = (
-            pool.submit(
-                _extract_pitch_frames,
-                y_vocal,
-                22050,
-                vocal_isolated,
-                135.0,
-                1050.0,
-            )
-            if y_vocal is not None and len(y_vocal) > 0
-            else None
+    if y_vocal is not None and len(y_vocal) > 0:
+        ft_v, mp_v, oe_v = _extract_cqt_viterbi_melody(
+            y_vocal, sr=22050, mode="vocal", scale_pcs=scale_pcs
         )
-        fut_l = (
-            pool.submit(
-                _extract_pitch_frames,
-                y_lead,
-                22050,
-                lead_isolated,
-                165.0,
-                1150.0,
+        if not used_stems:
+            mp_v = _apply_vocal_gate_fallback(
+                ft_v, mp_v, song_data.get("lyrics"), sections=sections
             )
-            if y_lead is not None and len(y_lead) > 0
-            else None
+        tracks.append(
+            _quantize_track_to_measures(
+                beats=beats,
+                beats_per_bar=beats_per_bar,
+                bpm=bpm,
+                sections=sections,
+                frame_times=ft_v,
+                midi_path=mp_v,
+                onset_env=oe_v,
+                track_id="melody-vocal",
+                track_name="Melodi Vokal",
+                instrument="Vocal Melody (Guitar Tab)",
+            )
         )
 
-        if fut_v is not None:
-            ft_v, mf_v, vm_v, oe_v = fut_v.result()
-            if not vocal_isolated:
-                vm_v = _apply_vocal_lyric_gate(
-                    ft_v, vm_v, song_data.get("lyrics"), sections=sections
-                )
-            tracks.append(
-                _quantize_track_to_measures(
-                    beats=beats,
-                    beats_per_bar=beats_per_bar,
-                    bpm=bpm,
-                    sections=sections,
-                    frame_times=ft_v,
-                    midi_frames=mf_v,
-                    voiced_mask=vm_v,
-                    onset_env=oe_v,
-                    scale_pcs=scale_pcs,
-                    track_id="melody-vocal",
-                    track_name="Melodi Vokal",
-                    instrument="Vocal Melody (Guitar Tab)",
-                )
+    if y_lead is not None and len(y_lead) > 0:
+        ft_l, mp_l, oe_l = _extract_cqt_viterbi_melody(
+            y_lead, sr=22050, mode="lead", scale_pcs=scale_pcs
+        )
+        tracks.append(
+            _quantize_track_to_measures(
+                beats=beats,
+                beats_per_bar=beats_per_bar,
+                bpm=bpm,
+                sections=sections,
+                frame_times=ft_l,
+                midi_path=mp_l,
+                onset_env=oe_l,
+                track_id="melody-lead",
+                track_name="Melodi Lead",
+                instrument="Lead Guitar Melody",
             )
-
-        if fut_l is not None:
-            ft_l, mf_l, vm_l, oe_l = fut_l.result()
-            tracks.append(
-                _quantize_track_to_measures(
-                    beats=beats,
-                    beats_per_bar=beats_per_bar,
-                    bpm=bpm,
-                    sections=sections,
-                    frame_times=ft_l,
-                    midi_frames=mf_l,
-                    voiced_mask=vm_l,
-                    onset_env=oe_l,
-                    scale_pcs=scale_pcs,
-                    track_id="melody-lead",
-                    track_name="Melodi Lead",
-                    instrument="Lead Guitar Melody",
-                )
-            )
+        )
 
     if not tracks:
         return {"found": False, "melodyVersion": MELODY_TAB_VERSION, "tracks": []}
