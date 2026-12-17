@@ -1,3 +1,6 @@
+import type { GuitarProTabData } from "@/lib/tabSheet";
+export type { GuitarProTabData } from "@/lib/tabSheet";
+
 // Use relative `/api/...` by default so Next.js proxies cleanly on localhost, LAN, and Cloudflare Tunnel HTTPS!
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
 
@@ -109,6 +112,7 @@ export interface SongMetadata {
   sections?: SongSection[];
   lyrics?: LyricsData;
   guitarTab?: GuitarTabData | null;
+  hasGpTab?: boolean;
   uniqueChords: string[];
   beats: ChordBeat[];
   source?: string;
@@ -348,6 +352,42 @@ export async function searchSongTab(
   });
   if (!res.ok) throw new Error("Gagal mencari guitar tab");
   return res.json();
+}
+
+export async function fetchSongGpTab(songId: string): Promise<GuitarProTabData> {
+  const res = await fetch(`${API_BASE}/api/songs/${songId}/tab/gp`);
+  if (!res.ok) throw new Error("Gagal memuat file Guitar Pro");
+  return res.json();
+}
+
+export async function uploadSongGpTab(
+  songId: string,
+  file: File
+): Promise<GuitarProTabData> {
+  const fd = new FormData();
+  fd.append("file", file);
+  const res = await fetch(`${API_BASE}/api/songs/${songId}/tab/upload-gp`, {
+    method: "POST",
+    body: fd,
+  });
+  if (!res.ok) {
+    let detail = "Gagal membaca file Guitar Pro";
+    try {
+      const errData = await res.json();
+      if (errData?.detail) detail = String(errData.detail);
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+export async function deleteSongGpTab(songId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/songs/${songId}/tab/gp`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error("Gagal menghapus Guitar Pro tab");
 }
 
 export function getStemAudioUrl(songId: string, stem: StemName | "original"): string {

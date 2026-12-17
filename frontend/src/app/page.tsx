@@ -17,12 +17,15 @@ import {
   clearSongStemsCache,
   createDemoSong,
   deleteSong,
+  deleteSongGpTab,
   fetchHealth,
   fetchJobStatus,
   fetchSong,
+  fetchSongGpTab,
   fetchSongLyrics,
   fetchSongTab,
   fetchSongs,
+  GuitarProTabData,
   GuitarTabData,
   HealthResponse,
   importYouTubeSong,
@@ -39,8 +42,10 @@ import {
   updateSongChords,
   upgradeSongToStems,
   uploadSongFile,
+  uploadSongGpTab,
   YouTubeSearchResult,
 } from "@/lib/api";
+import type { TabNote } from "@/lib/tabSheet";
 import {
   fillSilentGapsForRhythmCover,
   recommendEasyCapo,
@@ -131,6 +136,8 @@ export default function KordaStudioPage() {
   const [timelineView, setTimelineView] = useState<"chords" | "tab">("chords");
   const [guitarTab, setGuitarTab] = useState<GuitarTabData | null>(null);
   const [isLoadingTab, setIsLoadingTab] = useState(false);
+  const [gpTab, setGpTab] = useState<GuitarProTabData | null>(null);
+  const [isLoadingGpTab, setIsLoadingGpTab] = useState(false);
   const activeSongIdRef = useRef<string | null>(null);
   const loadGenRef = useRef(0);
   const selectSeqRef = useRef(0);
@@ -233,6 +240,28 @@ export default function KordaStudioPage() {
     activeSongIdRef.current = meta.id;
     setGuitarTab(meta.guitarTab ?? null);
     setIsLoadingTab(false);
+    setGpTab(null);
+    if (meta.hasGpTab) {
+      setIsLoadingGpTab(true);
+      fetchSongGpTab(meta.id)
+        .then((res) => {
+          if (activeSongIdRef.current === meta.id) {
+            setGpTab(res?.found ? res : null);
+          }
+        })
+        .catch(() => {
+          if (activeSongIdRef.current === meta.id) {
+            setGpTab(null);
+          }
+        })
+        .finally(() => {
+          if (activeSongIdRef.current === meta.id) {
+            setIsLoadingGpTab(false);
+          }
+        });
+    } else {
+      setIsLoadingGpTab(false);
+    }
     let savedOff = 0;
     try {
       const rawOff = localStorage.getItem(`korda_lyric_offset_${meta.id}`) ?? localStorage.getItem(`fretflow_lyric_offset_${meta.id}`);
@@ -1277,6 +1306,60 @@ export default function KordaStudioPage() {
     [activeSong]
   );
 
+  const handleUploadGpTab = useCallback(
+    async (file: File) => {
+      if (!activeSong) return;
+      const songId = activeSong.id;
+      const parsed = await uploadSongGpTab(songId, file);
+      if (activeSongIdRef.current === songId) {
+        setGpTab(parsed);
+        setActiveSong((prev) =>
+          prev && prev.id === songId ? { ...prev, hasGpTab: true } : prev
+        );
+      }
+    },
+    [activeSong]
+  );
+
+  const handleDeleteGpTab = useCallback(async () => {
+    if (!activeSong) return;
+    const songId = activeSong.id;
+    await deleteSongGpTab(songId);
+    if (activeSongIdRef.current === songId) {
+      setGpTab(null);
+      setActiveSong((prev) =>
+        prev && prev.id === songId ? { ...prev, hasGpTab: false } : prev
+      );
+    }
+  }, [activeSong]);
+
+  const handlePreviewTabNotes = useCallback(
+    (
+      notes: TabNote[],
+      tuningMidi: number[],
+      capoOffset: number,
+      strum: "down" | "up" = "down"
+    ) => {
+      engineRef.current?.playTabNotes(
+        notes,
+        tuningMidi,
+        capoOffset ?? capoRef.current,
+        strum
+      );
+    },
+    []
+  );
+
+  const handleLoopRange = useCallback(
+    (startSec: number, endSec: number) => {
+      setLoopStart(startSec);
+      setLoopEnd(endSec);
+      setLoopEnabled(true);
+      handleSeek(startSec);
+    },
+    [handleSeek]
+  );
+
   const handlePreviewStrumPattern = useCallback((steps: StrumStep[]) => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -1841,12 +1924,21 @@ export default function KordaStudioPage() {
                   loopEnd={loopEnd}
                   loopEnabled={loopEnabled}
                   viewMode={timelineView}
+                  songTitle={activeSong.title}
+                  songArtist={activeSong.channel}
+                  songDuration={activeSong.duration}
                   guitarTab={guitarTab}
                   isLoadingTab={isLoadingTab}
+                  gpTab={gpTab}
+                  isLoadingGpTab={isLoadingGpTab}
                   onChangeViewMode={setTimelineView}
                   onRequestInternetTab={handleRequestInternetTab}
                   onSearchInternetTab={handleSearchInternetTab}
+                  onUploadGpTab={handleUploadGpTab}
+                  onDeleteGpTab={handleDeleteGpTab}
                   onPreviewChord={handlePreviewChordByName}
+                  onPreviewTabNotes={handlePreviewTabNotes}
+                  onLoopRange={handleLoopRange}
                   onToggleSimplify={handleToggleSimplify}
                   onToggleRhythmFill={handleToggleRhythmFill}
                   onReanalyzeRhythm={handleReanalyzeRhythm}

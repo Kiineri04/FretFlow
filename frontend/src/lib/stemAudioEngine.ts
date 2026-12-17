@@ -817,6 +817,91 @@ export class StemAudioEngine {
     }
   }
 
+  /**
+   * Play arbitrary tab notes (supports 4-string bass, 6/7-string guitar, single notes or chords).
+   */
+  public playTabNotes(
+    notes: { string: number; fret: number | "x" }[],
+    tuningMidi: number[] = [64, 59, 55, 50, 45, 40],
+    capo = 0,
+    direction: "down" | "up" = "down"
+  ): void {
+    if (!notes || notes.length === 0) return;
+
+    const nonMuted = notes.filter(
+      (n): n is { string: number; fret: number } =>
+        typeof n.fret === "number" && n.fret >= 0
+    );
+    if (nonMuted.length === 0) {
+      this.playGuitarStrum([-1, -1, 0, 0, -1, -1], capo, "mute");
+      return;
+    }
+
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      this.ctx = new AudioCtx();
+    }
+    if (this.ctx.state === "suspended") {
+      this.ctx.resume().catch(() => {});
+    }
+
+    const ordered = [...nonMuted].sort((a, b) =>
+      direction === "up" ? a.string - b.string : b.string - a.string
+    );
+    const now = this.ctx.currentTime + 0.01;
+    const stagger = ordered.length > 1 ? 0.022 : 0;
+    const peakGain = ordered.length === 1 ? 0.22 : 0.15;
+    const decaySec = ordered.length === 1 ? 1.15 : 1.3;
+
+    ordered.forEach((n, idx) => {
+      if (!this.ctx) return;
+      const baseMidi = tuningMidi[n.string] ?? 40;
+      const midi = baseMidi + n.fret + capo;
+      const freq = 440 * Math.pow(2, (midi - 69) / 12);
+      const tStart = now + idx * stagger;
+
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      osc1.type = "triangle";
+      osc2.type = "sawtooth";
+      osc1.frequency.setValueAtTime(freq, tStart);
+      osc2.frequency.setValueAtTime(freq, tStart);
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(Math.min(5200, freq * 7), tStart);
+      filter.frequency.exponentialRampToValueAtTime(
+        Math.max(260, freq * 1.9),
+        tStart + 0.75
+      );
+
+      const g1 = this.ctx.createGain();
+      const g2 = this.ctx.createGain();
+      g1.gain.value = 0.75;
+      g2.gain.value = 0.25;
+
+      const env = this.ctx.createGain();
+      env.gain.setValueAtTime(0.0008, tStart);
+      env.gain.linearRampToValueAtTime(peakGain, tStart + 0.008);
+      env.gain.exponentialRampToValueAtTime(0.0008, tStart + decaySec);
+
+      osc1.connect(g1);
+      osc2.connect(g2);
+      g1.connect(filter);
+      g2.connect(filter);
+      filter.connect(env);
+      env.connect(this.ctx.destination);
+
+      osc1.start(tStart);
+      osc2.start(tStart);
+      osc1.stop(tStart + decaySec + 0.05);
+      osc2.stop(tStart + decaySec + 0.05);
+    });
+  }
+
   public disposeTracks(): void {
     this.loadSeq++;
     this.loadAbort?.abort();

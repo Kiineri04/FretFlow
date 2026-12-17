@@ -18,7 +18,8 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import { ChordBeat, GuitarTabData, InternetChordMatch, SongSection } from "@/lib/api";
+import { ChordBeat, GuitarProTabData, GuitarTabData, InternetChordMatch, SongSection } from "@/lib/api";
+import { TabNote } from "@/lib/tabSheet";
 import { COMMON_CHORD_OPTIONS, transposeChord } from "@/lib/musicTheory";
 import GuitarTabView from "@/components/GuitarTabView";
 
@@ -46,12 +47,26 @@ interface ChordTimelineProps {
   loopEnd: number | null;
   loopEnabled: boolean;
   viewMode: "chords" | "tab";
+  songTitle?: string;
+  songArtist?: string;
+  songDuration?: number;
   guitarTab?: GuitarTabData | null;
   isLoadingTab?: boolean;
+  gpTab?: GuitarProTabData | null;
+  isLoadingGpTab?: boolean;
   onChangeViewMode: (mode: "chords" | "tab") => void;
   onRequestInternetTab?: () => void;
   onSearchInternetTab?: (query: string) => Promise<void>;
+  onUploadGpTab?: (file: File) => Promise<void>;
+  onDeleteGpTab?: () => Promise<void>;
   onPreviewChord?: (chord: string) => void;
+  onPreviewTabNotes?: (
+    notes: TabNote[],
+    tuningMidi: number[],
+    capo: number,
+    strum?: "down" | "up"
+  ) => void;
+  onLoopRange?: (startSec: number, endSec: number) => void;
   onToggleSimplify: () => void;
   onToggleRhythmFill: () => void;
   onReanalyzeRhythm?: () => void;
@@ -296,12 +311,21 @@ const ChordTimeline = React.memo(function ChordTimeline({
   loopEnd,
   loopEnabled,
   viewMode,
+  songTitle = "",
+  songArtist = "",
+  songDuration = 0,
   guitarTab = null,
   isLoadingTab = false,
+  gpTab = null,
+  isLoadingGpTab = false,
   onChangeViewMode,
   onRequestInternetTab,
   onSearchInternetTab,
+  onUploadGpTab,
+  onDeleteGpTab,
   onPreviewChord,
+  onPreviewTabNotes,
+  onLoopRange,
   onToggleSimplify,
   onToggleRhythmFill,
   onReanalyzeRhythm,
@@ -822,24 +846,32 @@ const ChordTimeline = React.memo(function ChordTimeline({
         <GuitarTabView
           bars={bars}
           beatsPerBar={beatsPerBar}
-          activeBeatIndex={activeBeatIndex}
-          activeBarNumber={activeBarNumber}
+          bpm={customBpm ?? detectedBpm}
+          capo={currentCapo}
+          songTitle={songTitle}
+          songArtist={songArtist}
+          songDuration={songDuration}
+          getCurrentTime={getCurrentTime}
           isPlaying={isPlaying}
           autoScroll={autoScroll}
           displayShift={displayShift}
           preferFlats={preferFlats}
-          rhythmFillMode={rhythmFillMode}
+          easyChordMode={easyChordMode}
           sectionStartMap={sectionStartMap}
-          sectionBadgeClass={SECTION_BADGE_CLASS}
           loopStart={loopStart}
           loopEnd={loopEnd}
           loopEnabled={loopEnabled}
           guitarTab={guitarTab}
           isLoadingTab={isLoadingTab}
+          gpTab={gpTab}
+          isLoadingGpTab={isLoadingGpTab}
           onSeek={onSeek}
-          onPreviewChord={onPreviewChord}
+          onPreviewTabNotes={onPreviewTabNotes}
+          onLoopMeasure={onLoopRange}
           onRequestInternetTab={onRequestInternetTab}
           onSearchInternetTab={onSearchInternetTab}
+          onUploadGpTab={onUploadGpTab}
+          onDeleteGpTab={onDeleteGpTab}
         />
       ) : (
         /* Chordify-style Grid */

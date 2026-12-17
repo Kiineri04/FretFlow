@@ -32,6 +32,7 @@ from chord_engine import (
     reanalyze_chords_and_groove_on_existing_beats,
 )
 from demo_generator import generate_demo_song
+from gp_parser import parse_guitar_pro_file
 from lyrics_service import fetch_lrclib_lyrics
 from tab_service import TAB_VERSION, fetch_guitar_tab
 from youtube_service import (
@@ -667,6 +668,71 @@ def search_song_tab(song_id: str, payload: TabSearchPayload) -> Dict[str, Any]:
         with open(song_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     return tab
+
+
+@app.get("/api/songs/{song_id}/tab/gp")
+def get_song_gp_tab(song_id: str) -> Dict[str, Any]:
+    """Return cached parsed Guitar Pro (.gp3/.gp4/.gp5) multi-track tab if uploaded."""
+    _load_song_json(song_id)
+    gp_path = SONGS_DIR / song_id / "gp_tab.json"
+    if gp_path.exists():
+        with open(gp_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {"found": False, "tracks": []}
+
+
+@app.post("/api/songs/{song_id}/tab/upload-gp")
+async def upload_song_gp_tab(
+    song_id: str, file: UploadFile = File(...)
+) -> Dict[str, Any]:
+    """Upload and parse a local .gp3 / .gp4 / .gp5 Guitar Pro file for a song."""
+    song_dir = SONGS_DIR / song_id
+    song_path = song_dir / "song.json"
+    data = _load_song_json(song_id)
+
+    orig_name = file.filename or "tab.gp5"
+    ext = Path(orig_name).suffix.lower() or ".gp5"
+    tmp_path = UPLOADS_DIR / f"gp_{uuid.uuid4().hex[:10]}{ext}"
+
+    try:
+        content = await file.read()
+        with open(tmp_path, "wb") as f:
+            f.write(content)
+
+        parsed = parse_guitar_pro_file(tmp_path, original_filename=orig_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    gp_path = song_dir / "gp_tab.json"
+    with open(gp_path, "w", encoding="utf-8") as f:
+        json.dump(parsed, f, ensure_ascii=False)
+
+    data["hasGpTab"] = True
+    if song_path.exists():
+        with open(song_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    return parsed
+
+
+@app.delete("/api/songs/{song_id}/tab/gp")
+def delete_song_gp_tab(song_id: str) -> Dict[str, Any]:
+    """Remove uploaded Guitar Pro tab data from a song."""
+    song_dir = SONGS_DIR / song_id
+    song_path = song_dir / "song.json"
+    data = _load_song_json(song_id)
+
+    gp_path = song_dir / "gp_tab.json"
+    gp_path.unlink(missing_ok=True)
+
+    data["hasGpTab"] = False
+    if song_path.exists():
+        with open(song_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+    return {"deleted": True}
 
 
 @app.get("/api/songs/{song_id}/stems/{stem_name}")
