@@ -129,10 +129,10 @@ function isEmptyRestMeasure(m: TabMeasure): boolean {
 
 function computeMeasureVisualWeight(m: TabMeasure): number {
   if (isEmptyRestMeasure(m)) {
-    return m.timeSignature ? 2.1 : 1.35;
+    return m.timeSignature ? 1.9 : 1.2;
   }
-  const tsBonus = m.timeSignature ? 0.8 : 0;
-  return tsBonus + Math.max(3.6, Math.min(14, m.beats.length * 1.15));
+  const tsBonus = m.timeSignature ? 0.6 : 0;
+  return tsBonus + Math.max(3.2, Math.min(6.2, 2.2 + m.beats.length * 0.52));
 }
 
 function buildSystemLayouts(
@@ -142,7 +142,7 @@ function buildSystemLayouts(
 ): ComputedSystem[] {
   const usableW = Math.max(260, contentWidth - leftMarginW - 10);
   const rowCapacity =
-    contentWidth < 560 ? 10 : contentWidth < 900 ? 18 : 26;
+    contentWidth < 560 ? 11 : contentWidth < 900 ? 19 : 27;
   const systems: ComputedSystem[] = [];
 
   let i = 0;
@@ -1120,23 +1120,22 @@ const SongsterrTabSheet = React.memo(function SongsterrTabSheet({
             }
           }
           const bp = beats[bIdx];
-          const dur = Math.max(0.04, bp.beat.endSec - bp.beat.startSec);
-          const frac = Math.max(
-            0,
-            Math.min(1, (tabTime - bp.beat.startSec) / dur)
-          );
-          const nextBp = beats[bIdx + 1];
-          const targetNextX = nextBp ? nextBp.x : bp.x + bp.slotW;
-          const cursorX = bp.x + frac * (targetNextX - bp.x);
-
           const boxW = Math.max(13, Math.min(22, bp.slotW * 0.8));
           if (playheadBoxRef.current) {
-            playheadBoxRef.current.setAttribute("x", String(cursorX - boxW / 2));
+            playheadBoxRef.current.setAttribute("x", String(bp.x - boxW / 2));
             playheadBoxRef.current.setAttribute("width", String(boxW));
           }
+
+          // Smooth steady linear cursor glide across the measure (no erratic speed jumps)
+          const mDur = Math.max(0.05, ml.measure.endSec - ml.measure.startSec);
+          const mFrac = Math.max(
+            0,
+            Math.min(1, (tabTime - ml.measure.startSec) / mDur)
+          );
+          const glideX = ml.x + mFrac * ml.w;
           if (playheadLineRef.current) {
-            playheadLineRef.current.setAttribute("x1", String(cursorX));
-            playheadLineRef.current.setAttribute("x2", String(cursorX));
+            playheadLineRef.current.setAttribute("x1", String(glideX));
+            playheadLineRef.current.setAttribute("x2", String(glideX));
           }
         }
       }

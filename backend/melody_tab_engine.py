@@ -24,7 +24,7 @@ import numpy as np
 import soundfile as sf
 from scipy.signal import butter, medfilt, resample_poly, sosfiltfilt
 
-MELODY_TAB_VERSION = 1
+MELODY_TAB_VERSION = 2
 
 STD_STRINGS = ["e", "B", "G", "D", "A", "E"]
 STD_MIDI = [64, 59, 55, 50, 45, 40]  # string index 0..5 (high e -> low E)
@@ -120,24 +120,44 @@ def _isolate_lead_from_mono(mono_22k: np.ndarray, sr: int = 22050) -> np.ndarray
 
 
 def _apply_vocal_lyric_gate(
-    frame_times: np.ndarray, voiced_mask: np.ndarray, lyrics: Any
+    frame_times: np.ndarray,
+    voiced_mask: np.ndarray,
+    lyrics: Any,
+    sections: Optional[List[Dict[str, Any]]] = None,
 ) -> np.ndarray:
-    """Gate non-stem vocal frames to synced lyric windows so intros/solos stay clean rests."""
-    if not isinstance(lyrics, dict) or not lyrics.get("synced"):
-        return voiced_mask
-    lines = lyrics.get("lines") or []
-    if len(lines) < 6 or len(frame_times) == 0:
+    """Gate non-stem vocal frames to synced lyric windows or mute instrumental sections."""
+    if len(frame_times) == 0:
         return voiced_mask
 
-    in_lyric = np.zeros_like(voiced_mask, dtype=bool)
-    for ln in lines:
-        t0 = float(ln.get("time") or 0.0) - 0.35
-        t1 = float(ln.get("endTime") or (t0 + 2.0)) + 0.45
-        lo = int(np.searchsorted(frame_times, t0, side="left"))
-        hi = int(np.searchsorted(frame_times, t1, side="right"))
-        if hi > lo:
-            in_lyric[lo:hi] = True
-    return voiced_mask & in_lyric
+    if isinstance(lyrics, dict) and lyrics.get("synced"):
+        lines = lyrics.get("lines") or []
+        if len(lines) >= 6:
+            in_lyric = np.zeros_like(voiced_mask, dtype=bool)
+            for ln in lines:
+                t0 = float(ln.get("time") or 0.0) - 0.35
+                t1 = float(ln.get("endTime") or (t0 + 2.0)) + 0.45
+                lo = int(np.searchsorted(frame_times, t0, side="left"))
+                hi = int(np.searchsorted(frame_times, t1, side="right"))
+                if hi > lo:
+                    in_lyric[lo:hi] = True
+            return voiced_mask & in_lyric
+
+    # Without synced lyrics, silence instrumental intro/solo/interlude windows
+    if sections:
+        gated = voiced_mask.copy()
+        for sec in sections:
+            kind = str(sec.get("kind") or "").lower()
+            if kind in {"intro", "solo", "interlude"}:
+                s0 = float(sec.get("startTime") or 0.0)
+                s1 = float(sec.get("endTime") or 0.0)
+                if s1 > s0:
+                    lo = int(np.searchsorted(frame_times, s0, side="left"))
+                    hi = int(np.searchsorted(frame_times, s1, side="right"))
+                    if hi > lo:
+                        gated[lo:hi] = False
+        return gated
+
+    return voiced_mask
 
 
 def _parse_key_scale_pcs(key_label: str) -> Set[int]:
@@ -202,12 +222,12 @@ def _extract_pitch_frames(
         while j < n_frames and voiced[j]:
             j += 1
         run_len = j - i
-        if run_len < 3:
+        if run_len < 4:
             voiced[i:j] = False
             midi_frames[i:j] = np.nan
         else:
             seg = midi_frames[i:j]
-            k = 5 if run_len >= 5 else 3
+            k = 9 if run_len >= 9 else (5 if run_len >= 5 else 3)
             midi_frames[i:j] = medfilt(seg, kernel_size=k).astype(np.float32)
         i = j
 
@@ -386,7 +406,8 @@ def _quantize_track_to_measures(
     instrument: str,
 ) -> Dict[str, Any]:
     """Quantize frame-level melody pitch into rhythmic guitar tab measures."""
-    subs_per_beat = 2 if bpm >= 148.0 else 4
+    # Clean 8th-note base grid (max 8 slots per 4/4 bar) for calm, readable phrasing
+    subs_per_beat = 2
     slots_per_bar = beats_per_bar * subs_per_beat
     slots_per_whole = 4 * subs_per_beat
 
@@ -404,7 +425,7 @@ def _quantize_track_to_measures(
         if sb > 0 and sb not in sec_by_bar:
             sec_by_bar[sb] = sec
 
-    onset_thresh = float(np.percentile(onset_env, 78)) if len(onset_env) > 0 else 1.0
+    onset_thresh = float(np.percentile(onset_env, 86)) if len(onset_env) > 0 else 1.0
 
     # Pre-quantize every bar into slot tuples: (midi_or_None, is_reattack, t_start, t_end)
     bar_slots: Dict[int, List[Tuple[Optional[int], bool, float, float]]] = {}
@@ -444,20 +465,33 @@ def _quantize_track_to_measures(
                 slots.append((rounded, is_reattack, st, en))
         bar_slots[bar_num] = slots
 
-    # Clean isolated 1-slot noisy blips surrounded by silence
+    # Anti-wobble passes so vibrato/micro-glitches stay readable like Songsterr tabs
     for bar_num in bar_numbers:
         sl = bar_slots[bar_num]
+        # Pass 1: Bridge tiny 1-slot dropout between identical pitches
+        for i in range(1, len(sl) - 1):
+            if sl[i][0] is None and sl[i - 1][0] is not None and sl[i - 1][0] == sl[i + 1][0]:
+                sl[i] = (sl[i - 1][0], False, sl[i][2], sl[i][3])
+        # Pass 2: Flatten 1-slot +/-1..2 semitone pitch wobble between identical flanking notes
+        for i in range(1, len(sl) - 1):
+            m_cur = sl[i][0]
+            m_prev = sl[i - 1][0]
+            m_next = sl[i + 1][0]
+            if (
+                m_cur is not None
+                and m_prev is not None
+                and m_prev == m_next
+                and abs(m_cur - m_prev) <= 2
+            ):
+                sl[i] = (m_prev, False, sl[i][2], sl[i][3])
+        # Pass 3: Drop weak isolated 1-slot blips surrounded by silence
         for i in range(len(sl)):
             if sl[i][0] is None:
                 continue
             prev_none = (i == 0 or sl[i - 1][0] is None)
             next_none = (i == len(sl) - 1 or sl[i + 1][0] is None)
-            if prev_none and next_none and subs_per_beat >= 4:
+            if prev_none and next_none and not sl[i][1]:
                 sl[i] = (None, False, sl[i][2], sl[i][3])
-            # Bridge tiny 1-slot dropout between identical pitches
-        for i in range(1, len(sl) - 1):
-            if sl[i][0] is None and sl[i - 1][0] is not None and sl[i - 1][0] == sl[i + 1][0]:
-                sl[i] = (sl[i - 1][0], False, sl[i][2], sl[i][3])
 
     # Build measures & track note events for Viterbi guitar fingering
     measures_out: List[Dict[str, Any]] = []
@@ -724,7 +758,9 @@ def extract_song_melody_tabs(
         if fut_v is not None:
             ft_v, mf_v, vm_v, oe_v = fut_v.result()
             if not vocal_isolated:
-                vm_v = _apply_vocal_lyric_gate(ft_v, vm_v, song_data.get("lyrics"))
+                vm_v = _apply_vocal_lyric_gate(
+                    ft_v, vm_v, song_data.get("lyrics"), sections=sections
+                )
             tracks.append(
                 _quantize_track_to_measures(
                     beats=beats,
